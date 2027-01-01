@@ -43,6 +43,7 @@ from server.events import EventHub
 from server.tasks import spawn
 from server.storage import DEFAULT_DEVICE_ID, db
 from server.pipelines import pipelines
+from server.redaction import redact_logger
 from server.privacy import pos_scrambler
 from server.privacy.pos_scrambler import pools
 from server.llm import prompt_log, expire_prompt_log
@@ -56,6 +57,9 @@ from server.render.comic_compositor import comic_compositor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("comack.main")
+# Browsers and devices present their token in the URL, which uvicorn logs. Here rather than in
+# the launcher, so a plain `uvicorn server.main:app` is covered too.
+redact_logger("uvicorn.access", "uvicorn.error")
 
 # Active /ws/events connections: the hub owns delivery, the set is its membership.
 event_hub = EventHub()

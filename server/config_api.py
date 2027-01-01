@@ -14,7 +14,6 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
-from urllib.parse import urlparse, urlunparse
 
 from dotenv import dotenv_values
 from fastapi import APIRouter, Body, HTTPException, Query
@@ -24,6 +23,7 @@ from server.config import ENV_FILE, PRESETS_DIR, Settings, format_validation_err
 from server.generation import registry, runtime
 from server.generation.composition import AUTO, SELECTORS
 from server.generation.errors import PluginNotFound
+from server.redaction import MASKED, mask_url_credentials
 
 logger = logging.getLogger("comack.config_api")
 
@@ -45,7 +45,6 @@ RESTART_REQUIRED_FIELDS = {
 SELECTOR_STAGES = {setting: stage for stage, setting in SELECTORS.items()}
 STAGE_REBUILD_FIELDS = {*SELECTOR_STAGES, "DEMO_MODE"}
 
-MASKED = "********"
 _SECRET_NAME = re.compile(r"(?:API_?KEY|PASSWORD|PASSWD|SECRET|TOKEN)", re.IGNORECASE)
 
 
@@ -53,16 +52,6 @@ def is_secret_field(name: str) -> bool:
     """Secret-shaped by name: API keys, tokens, passwords — and SECRET_PHRASES,
     which is effectively a spoken passphrase on a privacy-first appliance."""
     return bool(_SECRET_NAME.search(name))
-
-
-def mask_url_credentials(value: str) -> str:
-    """Hide a password embedded in a URL's userinfo (user:pass@host)."""
-    parsed = urlparse(value)
-    if not parsed.password:
-        return value
-    host_part = parsed.netloc.rsplit("@", 1)[1]
-    user = parsed.username or ""
-    return urlunparse(parsed._replace(netloc=f"{user}:{MASKED}@{host_part}"))
 
 
 def mask_value(name: str, value: Any) -> Any:

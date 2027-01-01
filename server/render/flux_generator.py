@@ -13,6 +13,7 @@ from PIL import Image
 
 from server import llm
 from server.config import settings
+from server.redaction import mask_url_credentials
 from server.render.panel_prompt import normalize_text_anchor, panel_art_prompt
 
 logger = logging.getLogger("comack.flux")
@@ -188,10 +189,11 @@ class FluxGenerator:
                 try:
                     return self._generate_via_api(prompt, target_size)
                 except Exception as e:
+                    why = llm.redacted(str(e), settings.FLUX_API_KEY)
                     if delay is None:
                         raise PanelArtFailed(
-                            f"remote generation failed after {attempt} attempts: {e}") from e
-                    logger.warning(f"Remote panel attempt {attempt} failed ({e}); retrying in {delay}s.")
+                            f"remote generation failed after {attempt} attempts: {why}") from e
+                    logger.warning(f"Remote panel attempt {attempt} failed ({why}); retrying in {delay}s.")
                     time.sleep(delay)
 
         # 2. Local diffusion pipeline, retried with backoff (OOM, LLM hogging VRAM, load errors)
@@ -300,7 +302,7 @@ class FluxGenerator:
                     detail = (resp.text or "")[:500]
                     logger.warning(
                         "Remote image API error (%s): HTTP %s %s",
-                        settings.FLUX_API_URL, resp.status_code, detail,
+                        mask_url_credentials(settings.FLUX_API_URL), resp.status_code, detail,
                     )
                     resp.raise_for_status()
                 data = resp.json()["data"][0]
@@ -316,7 +318,7 @@ class FluxGenerator:
             return img.convert("RGB")
         except Exception as e:
             if "HTTP " not in str(e):  # already logged with body above
-                logger.warning("Remote image API error (%s): %s", settings.FLUX_API_URL,
+                logger.warning("Remote image API error (%s): %s", mask_url_credentials(settings.FLUX_API_URL),
                                llm.redacted(str(e), settings.FLUX_API_KEY))
             raise
 
