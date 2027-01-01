@@ -36,24 +36,36 @@ def _transcriber():
     return transcriber
 
 
+def _reliable_text(model, pcm: bytes, sample_rate: int) -> str:
+    """One Whisper decode, keeping only the segments that do not look hallucinated."""
+    transcriber = _transcriber()
+    wav_io = io.BytesIO(transcriber.pcm_to_wav_bytes(pcm, sample_rate))
+    segments, _ = model.transcribe(wav_io, beam_size=2, language="en")
+    kept, skipped = [], []
+    for s in segments:
+        why = transcriber.unreliable(s)
+        if why:  # scores only: the text is never logged
+            skipped.append(f"{why} (logprob {s.avg_logprob:.2f}, ratio {s.compression_ratio:.2f}, "
+                           f"no-speech {s.no_speech_prob:.2f})")
+        else:
+            kept.append(s.text.strip())
+    if skipped:
+        transcriber.logger.info(f"Skipped {len(skipped)} of {len(skipped) + len(kept)} segments: {'; '.join(skipped)}")
+    return " ".join(kept)
+
+
 def _decode(model, pcm: bytes, sample_rate: int) -> str:
-    """One Whisper decode, keeping only the segments that do not look hallucinated.
+    """The text of this audio, tried again on the CPU when the GPU "auto" picked cannot run it.
     A failed decode is '' (skipped), never replaced by something else."""
     transcriber = _transcriber()
     try:
-        wav_io = io.BytesIO(transcriber.pcm_to_wav_bytes(pcm, sample_rate))
-        segments, _ = model.transcribe(wav_io, beam_size=2, language="en")
-        kept, skipped = [], []
-        for s in segments:
-            why = transcriber.unreliable(s)
-            if why:  # scores only: the text is never logged
-                skipped.append(f"{why} (logprob {s.avg_logprob:.2f}, ratio {s.compression_ratio:.2f}, "
-                               f"no-speech {s.no_speech_prob:.2f})")
-            else:
-                kept.append(s.text.strip())
-        if skipped:
-            transcriber.logger.info(f"Skipped {len(skipped)} of {len(skipped) + len(kept)} segments: {'; '.join(skipped)}")
-        return " ".join(kept)
+        try:
+            return _reliable_text(model, pcm, sample_rate)
+        except Exception as error:
+            cpu_model = transcriber.fall_back_to_cpu(model, error)
+            if cpu_model is None:
+                raise
+            return _reliable_text(cpu_model, pcm, sample_rate)
     except Exception as e:
         transcriber.logger.error(f"Error in faster-whisper transcription: {e}")
         return ""

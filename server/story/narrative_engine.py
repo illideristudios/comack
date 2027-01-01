@@ -6,6 +6,7 @@ Maintains story arcs with dynamic lifespans (4 hours to 7 days),
 incorporates scrambled overheard dialogue into comic scripts,
 and picks a page layout (comic_compositor.LAYOUTS) to suit each scene.
 """
+import asyncio
 import json
 import random
 import logging
@@ -258,6 +259,10 @@ class NarrativeEngine:
         cached engine follows a changed STORY_BACKEND."""
         return self._writer or runtime.stages().story
 
+    async def _ready_writer(self) -> StoryWriter:
+        """`writer`, looked up off the event loop: a plugin factory may be slow."""
+        return await asyncio.to_thread(lambda: self.writer)
+
     async def get_or_create_active_arc(self) -> Dict[str, Any]:
         """Fetch the device's current active story arc or seed a new one if expired/absent."""
         arc = db.get_active_arc(self.device_id)
@@ -271,7 +276,7 @@ class NarrativeEngine:
         target_panels = random.randint(settings.ARC_MIN_PANELS, settings.ARC_MAX_PANELS)
         # Variety vs prior series on this device only — arcs stay independent per room.
         past = db.get_arcs(self.device_id, limit=PAST_ARCS_SHOWN)
-        bible = await self.writer.invent_arc(past)
+        bible = await (await self._ready_writer()).invent_arc(past)
         if not bible or not all(str(bible.get(k) or "").strip() for k in BIBLE_KEYS):
             raise RuntimeError("the LLM did not invent a new arc; the next cycle retries")
         bible = {k: str(bible[k]).strip() for k in BIBLE_KEYS} | {"cast": [str(c) for c in bible.get("cast") or []][:8]}
@@ -304,7 +309,7 @@ class NarrativeEngine:
         art_style = meta.get("art_style") or "whatever best fits the genre"
         tone = meta.get("tone") or "whatever best fits the genre"
 
-        script = await self.writer.write_script(ScriptBrief(
+        script = await (await self._ready_writer()).write_script(ScriptBrief(
             arc=arc,
             series_issue=series_issue,
             arc_comics=arc_comics,

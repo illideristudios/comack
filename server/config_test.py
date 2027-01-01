@@ -21,7 +21,7 @@ from fastapi import APIRouter, Body
 
 from server import llm
 from server.config import settings
-from server.config_api import MASKED
+from server.redaction import MASKED, mask_url_credentials
 
 logger = logging.getLogger("comack.config_test")
 
@@ -161,7 +161,7 @@ async def test_llm(overrides: Dict[str, Any] = Body(default={})):
     # The settings UI shows MASKED for a saved key — probe with the real one.
     if api_key == MASKED:
         api_key = settings.LLM_API_KEY.strip()  # as llm.auth_headers sends it
-    result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"url": url, "model": model}}
+    result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"url": mask_url_credentials(url), "model": model}}
     if not url:
         result["message"] = "No LLM endpoint configured — story mining is disabled until one is set."
         result["detail"]["configured"] = False
@@ -221,7 +221,7 @@ async def test_image(overrides: Dict[str, Any] = Body(default={})):
     if api_key == MASKED:
         api_key = settings.FLUX_API_KEY.strip()  # as the renderer sends it
     if url:
-        result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"mode": "external", "url": url}}
+        result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"mode": "external", "url": mask_url_credentials(url)}}
         bad_position = _unsendable_position(api_key)
         if bad_position is not None:
             return _invalid_api_key(result, IMAGE_OVERRIDES["api_key"], bad_position)

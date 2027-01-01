@@ -92,7 +92,7 @@ def test_supplied_panel_arts_are_pasted_without_generating(comics_dir):
     ComicCompositor(image_generator=generator).compose_comic(script(), panel_arts=arts)
 
     assert generator.requests == []
-    assert generator.releases == 1
+    assert generator.releases == 0  # never used, so nothing to free
     with Image.open(comics_dir / "issue_0012_color.png") as page:
         assert (10, 200, 10) in {colour for _, colour in page.getcolors(1 << 16)}
 

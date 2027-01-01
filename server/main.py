@@ -16,7 +16,7 @@ import asyncio
 import logging
 from functools import lru_cache
 from pathlib import Path
-from typing import Set, Dict, Any, List
+from typing import Set, Dict, Any, List, NamedTuple
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -43,6 +43,7 @@ from server.events import EventHub
 from server.tasks import spawn
 from server.storage import DEFAULT_DEVICE_ID, db
 from server.pipelines import pipelines
+from server.redaction import redact_logger
 from server.privacy import pos_scrambler
 from server.privacy.pos_scrambler import pools
 from server.llm import prompt_log, expire_prompt_log
@@ -56,6 +57,9 @@ from server.render.comic_compositor import comic_compositor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("comack.main")
+# Browsers and devices present their token in the URL, which uvicorn logs. Here rather than in
+# the launcher, so a plain `uvicorn server.main:app` is covered too.
+redact_logger("uvicorn.access", "uvicorn.error")
 
 # Active /ws/events connections: the hub owns delivery, the set is its membership.
 event_hub = EventHub()
@@ -69,7 +73,8 @@ def broadcast_event(event_data: Dict[str, Any]):
 
 async def mine_sentences(scrambled: str) -> List[str]:
     """Scrambled text -> the rows to store, by the selected miner stage (MINER_BACKEND)."""
-    return await runtime.stages().miner.mine(scrambled)
+    miner = await asyncio.to_thread(lambda: runtime.stages().miner)  # may have to build it
+    return await miner.mine(scrambled)
 
 
 class _SelectedMiner:
@@ -104,7 +109,9 @@ async def run_comic_generation_cycle(device_id: str = DEFAULT_DEVICE_ID) -> Dict
     dispatcher slot. The lock stays house-global: FLUX can't share the GPU, and
     issue numbers are one sequence whatever the device."""
     async with generation_lock:
-        return await _generation_cycle(device_id)
+        comic = await _generation_cycle(device_id)
+    _backoffs.pop(device_id, None)
+    return comic
 
 
 def _comic_pipeline() -> ComicPipeline:
@@ -193,6 +200,47 @@ async def periodic_comic_scheduler():
             logger.error(f"Error in periodic comic scheduler: {e}")
 
 
+BACKOFF_FIRST_S, BACKOFF_MAX_S = 60, 3600  # doubled after each failure in a row
+_backoff_clock = time.monotonic
+
+
+class _Backoff(NamedTuple):
+    """Scheduled cycles of one device that failed in a row, and when the next may run."""
+    failures: int
+    until: float
+    conditions: Any
+
+
+_backoffs: Dict[str, _Backoff] = {}
+
+
+def _generation_conditions() -> Any:
+    """What a retry could turn out differently for: the stages and the settings."""
+    return runtime.current(), settings.model_dump()
+
+
+def _backing_off(device_id: str) -> bool:
+    backoff = _backoffs.get(device_id)
+    if backoff is None:
+        return False
+    if backoff.conditions != _generation_conditions():  # something was changed: start afresh
+        del _backoffs[device_id]
+        return False
+    return _backoff_clock() < backoff.until
+
+
+def _back_off(device_id: str, conditions: Any) -> None:
+    """A scheduled cycle that began under `conditions` failed, perhaps after paying for a script:
+    wait before the next. What was changed while it ran (a render can retry for minutes) did not
+    get its chance yet, so the next pass still counts that as a change."""
+    previous = _backoffs.get(device_id)
+    failures = previous.failures + 1 if previous else 1
+    delay = min(BACKOFF_FIRST_S * 2 ** min(failures - 1, 10), BACKOFF_MAX_S)
+    _backoffs[device_id] = _Backoff(failures, _backoff_clock() + delay, conditions)
+    logger.warning(f"No comic for device '{device_id}' (failure {failures} in a row): the scheduler tries "
+                   f"again in {delay / 60:g} min, or as soon as a setting changes.")
+
+
 async def scheduler_tick(started: float) -> None:
     """One scheduler pass: every connected device's due-ness, in one loop.
 
@@ -201,14 +249,23 @@ async def scheduler_tick(started: float) -> None:
     generation still funnels through the house-global generation_lock: the GPU
     is shared and issue numbers are one sequence, so two devices due at the
     same moment serialize rather than race.
+
+    A device whose cycle failed sits out a growing back-off; only this scheduler
+    heeds it, a trigger or a manual generate does not.
     """
     for pipe in pipelines.active():
         device_id = pipe.device_id
         last = db.get_recent_comics(device_id=device_id, limit=1)
         since = time.time() - (last[0]["created_at"] if last else started)
         have = db.count_unprocessed_transcripts(device_id)
-        if not generation_lock.locked() and comic_due(since, have, _lines_wanted(device_id)):
-            await run_comic_generation_cycle(device_id=device_id)
+        if (not generation_lock.locked() and comic_due(since, have, _lines_wanted(device_id))
+                and not _backing_off(device_id)):
+            conditions = _generation_conditions()
+            try:
+                await run_comic_generation_cycle(device_id=device_id)
+            except Exception:
+                _back_off(device_id, conditions)
+                raise
 
 
 async def periodic_prompt_log_expiry():
@@ -281,6 +338,12 @@ async def _check_stt(stt: Any) -> None:
             "stage is substituting canned phrases for what was said, and comics will be drawn from those. "
             "Set STT_BACKEND=whisper to hear nothing rather than invent speech (and install the "
             "local-inference extra), or DEMO_MODE=true if canned input is what you want.")
+    _announce_checked()
+
+
+def _announce_checked() -> None:
+    """Pages re-read /api/status on this: its `stages` and `stage_errors` are up to date now."""
+    broadcast_event({"event": "STAGES_CHECKED"})
 
 
 def _usable_stt() -> Any:
@@ -304,9 +367,11 @@ async def _check_stages() -> None:
     """After a hot stage change: report what cannot run and probe the new speech-to-text
     stage. Building the stages happens in a worker thread (a plugin factory may be slow)."""
     stt = await asyncio.to_thread(_usable_stt)
-    _report_stage_problems()
+    await asyncio.to_thread(_report_stage_problems)
     if stt is not None:
         await _check_stt(stt)
+    else:
+        _announce_checked()
 
 
 def _has_story_content(device_id: str) -> bool:
@@ -582,11 +647,27 @@ def hostname() -> str:
     return socket.gethostname()
 
 
-def _stage_status() -> Dict[str, Any]:
+STAGE_BUILD_GRACE_S = 1.0  # built-in stages take milliseconds; a slow plugin is not waited for
+
+
+async def _stages_now() -> Any:
+    """The stages for a handler that reports on them, without holding the event loop: starts
+    their build if need be and gives it a moment. A stage still being built then has a name
+    but no error yet; STAGES_CHECKED tells the page to ask again."""
+    stages = runtime.current()
+    if isinstance(stages, composition.IsolatedStages):
+        stages.build_in_background()
+        deadline = time.monotonic() + STAGE_BUILD_GRACE_S
+        while not stages.settled and time.monotonic() < deadline:
+            await asyncio.sleep(0.005)
+    return stages
+
+
+def _stage_status(stages: Any) -> Dict[str, Any]:
     """The plugin each stage is running, and whether speech is being made up."""
-    stages = runtime.stages()
-    usable = "stt" not in runtime.problems()  # asking a broken stage for itself would retry it
-    return {**stages.names, "stt_fabricating": usable and stt_fabricating(stages.stt)}
+    # Asking a broken or unfinished stage for itself would build it here.
+    stt = stages.peek("stt") if isinstance(stages, composition.IsolatedStages) else stages.stt
+    return {**stages.names, "stt_fabricating": stt is not None and stt_fabricating(stt)}
 
 
 def _audio_status() -> Dict[str, float]:
@@ -606,7 +687,7 @@ async def get_plugins():
     stage that cannot run (a plugin that is not installed, or one that failed to start)."""
     return {
         "demo_mode": composition.demo_mode(settings),
-        "stage_errors": runtime.problems(),
+        "stage_errors": composition.problems(await _stages_now()),
         "stages": {
             stage: {
                 "setting": setting,
@@ -625,6 +706,7 @@ async def get_system_status():
     arc = db.get_active_arc(DEFAULT_DEVICE_ID)
     current = _with_panel_art(db.get_current_displayed_comic(DEFAULT_DEVICE_ID))
     sneaky = pipelines.for_device(DEFAULT_DEVICE_ID).dispatcher.get_status()
+    stages = await _stages_now()
 
     return {
         "status": "online",
@@ -643,8 +725,8 @@ async def get_system_status():
             "lines_collected": db.count_unprocessed_transcripts(DEFAULT_DEVICE_ID),
             "pos_scramble_rate": settings.POS_SCRAMBLE_RATE
         },
-        "stages": _stage_status(),
-        "stage_errors": runtime.problems(),
+        "stages": _stage_status(stages),
+        "stage_errors": composition.problems(stages),
         "audio": _audio_status(),
     }
 
@@ -806,7 +888,7 @@ async def get_comic_history(limit: int = 20):
 
 @app.get("/api/arcs")
 async def get_arcs():
-    return db.get_arcs()
+    return [{**arc, "comics": [_with_panel_art(comic) for comic in arc["comics"]]} for arc in db.get_arcs()]
 
 
 @app.get("/api/comics/{issue_number}/png")

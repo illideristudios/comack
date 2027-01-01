@@ -35,7 +35,7 @@ Grouped like `.env.example`.
   (`LLM_KEY`, a misspelled `COMIC_…`, …) log a warning at startup, with a
   "did you mean" suggestion when one is close. `DISPLAY_WIDTH`/`HEIGHT` are
   fixed hardware constants and are ignored if set.
-- **Secrets.** Secret-shaped fields (`LLM_API_KEY`, `FLUX_API_KEY`, `HF_TOKEN`,
+- **Secrets.** Secret-shaped fields (`LLM_API_KEY`, `MINER_LLM_API_KEY`, `FLUX_API_KEY`, `HF_TOKEN`,
   `WEB_TOKEN`, `SECRET_PHRASES`) are masked in `GET /api/config` and the settings page; add
   `?include_secrets=true` to reveal, or use the settings page's "reveal
   secrets" toggle.
@@ -112,8 +112,9 @@ Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
 |---|---|---|---|---|---|
 | `LLM_URL` | str | `""` | — | hot | OpenAI-compatible chat endpoint (llama.cpp, vLLM, Ollama, OpenRouter…), e.g. `http://host:8080/` or `https://openrouter.ai/api/v1`. **Empty disables story mining** — the pipeline stops before mining and no comic is generated. |
 | `LLM_MODEL` | str | `""` | — | hot | Model name sent with each request (llama.cpp ignores it; OpenRouter wants e.g. `anthropic/claude-3.5-sonnet`). |
-| `LLM_API_KEY` | str | `""` | — | hot | Bearer token for the story LLM endpoint (OpenRouter, OpenAI, …). Sent on every chat call and the connectivity probe when set (masked in GET `/api/config`). Leave empty for local servers that do not authenticate. |
+| `LLM_API_KEY` | str | `""` | — | hot | Bearer token for the story LLM endpoint (OpenRouter, OpenAI, …). Sent on every story call, on miner calls when the miner uses the same server, and on the connectivity probe when set (masked in GET `/api/config`). Leave empty for local servers that do not authenticate. |
 | `MINER_LLM_URL` | str | `""` | — | hot | Separate small, fast server for the per-sentence miner pass (empty = `LLM_URL`). |
+| `MINER_LLM_API_KEY` | str | `""` | — | hot | Bearer token for `MINER_LLM_URL` when that is a different server from `LLM_URL` (another scheme, host or port). Such a server is never sent `LLM_API_KEY`; leave this empty to send it no `Authorization` header. Not used when the miner shares `LLM_URL`'s server, which gets `LLM_API_KEY` (masked in GET `/api/config`). |
 | `MINER_LLM_MODEL` | str | `""` | — | hot | Model for miner passes (empty = `LLM_MODEL`). Use a free OpenRouter slug, e.g. `openai/gpt-oss-20b:free`, to keep the story on a paid model. |
 
 ## Hugging Face
@@ -127,7 +128,7 @@ Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
 | Setting | Type | Default | Bounds | Restart | Meaning |
 |---|---|---|---|---|---|
 | `WHISPER_MODEL_SIZE` | str | `base.en` | — | restart | Model size/name passed to faster-whisper (e.g. `tiny.en`, `base.en`, `small.en`). Sizes and download footprints: [troubleshooting](troubleshooting.md#whisper-model-downloads). |
-| `WHISPER_DEVICE` | str enum | `auto` | `cuda` / `cpu` / `auto` | restart | Device for Whisper. `auto` lets faster-whisper choose, which is the GPU when one is usable; set `cpu` to keep VRAM for local rendering and a local LLM (`presets/local-gpu.env` does). |
+| `WHISPER_DEVICE` | str enum | `auto` | `cuda` / `cpu` / `auto` | restart | Device for Whisper. `auto` lets faster-whisper choose, which is the GPU when one is usable (a GPU that fails to load or to transcribe is given up for the CPU; an explicit `cuda` is not); set `cpu` to keep VRAM for local rendering and a local LLM (`presets/local-gpu.env` does). |
 | `WHISPER_MIN_AVG_LOGPROB` | float | `-1.0` | ≤ 0 | hot | Skip transcribed segments with avg logprob below this (hallucination filter). |
 | `WHISPER_MAX_COMPRESSION` | float | `2.4` | ≥ 0 | hot | Skip segments whose compression ratio exceeds this (too repetitive). |
 | `WHISPER_MAX_NO_SPEECH` | float | `0.6` | 0–1 | hot | Skip segments that are probably not speech (above this) AND low-confidence. |

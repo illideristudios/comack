@@ -40,20 +40,27 @@ class AutoImageGenerator:
 class OpenAIImageGenerator:
     """Only the OpenAI-compatible image API at FLUX_API_URL; the local stack is never touched."""
 
-    def generate(self, request: PanelRequest) -> Image | None:
+    def check_ready(self) -> None:
+        """Raises when no panel could be drawn whatever is asked (the optional hook the
+        compositor calls before a script is paid for)."""
         fg = _flux()
         if not fg.settings.FLUX_API_URL:  # not transient: retrying for minutes cannot help
             raise fg.PanelArtFailed("IMAGE_BACKEND=openai needs FLUX_API_URL, which is not set")
+
+    def generate(self, request: PanelRequest) -> Image | None:
+        self.check_ready()
+        fg = _flux()
         prompt = fg.panel_art_prompt(request.scene_description, request.art_style,
                                      text_anchor=request.text_anchor)
         for attempt, delay in enumerate((*fg.RETRY_DELAYS_S, None), 1):
             try:
                 return fg.flux_generator._generate_via_api(prompt, request.size)
             except Exception as e:
+                why = fg.llm.redacted(str(e), fg.settings.FLUX_API_KEY)
                 if delay is None:
                     raise fg.PanelArtFailed(
-                        f"remote generation failed after {attempt} attempts: {e}") from e
-                logger.warning(f"Remote panel attempt {attempt} failed ({e}); retrying in {delay}s.")
+                        f"remote generation failed after {attempt} attempts: {why}") from e
+                logger.warning(f"Remote panel attempt {attempt} failed ({why}); retrying in {delay}s.")
                 fg.time.sleep(delay)
 
     def release(self) -> None:

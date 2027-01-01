@@ -163,14 +163,18 @@ class ComicCompositor:
 
         # 3. Each panel is a polygon mask: white under it (an inset's gutter), art inside it shrunk
         #    by half a gutter, then a black ring for the frame
-        generator = self._generator()
+        # A page whose panels are all reused needs no image stage, so a broken one is no obstacle
+        arts = panel_arts or []
+        all_reused = all(i < len(arts) and arts[i] is not None for i in range(len(LAYOUTS[layout_type][1])))
+        generator = None if all_reused else self._generator()
         art_style = script.get("art_style") or ""
         try:
             originals = self._draw_panels(
                 canvas, layout_type, panels, left, top, area_w, area_h, h,
                 art_style=art_style, panel_arts=panel_arts, generator=generator)
         finally:  # also when a panel gives up (PanelArtFailed): a local pipeline holds ~17 GB of RAM
-            generator.release()
+            if generator is not None:
+                generator.release()
 
         # 4. Keep the originals: each panel's art as the model made it, and the full-color page
         #    before halftoning (so a better halftoner or display can redo the page later)
@@ -193,6 +197,13 @@ class ComicCompositor:
         bin_path.write_bytes(bin_bytes)
         self._refresh_color_bin(issue_number)
         return png_path, bin_path
+
+    def check_ready(self) -> None:
+        """Blocking. Raises when the image stage cannot draw at all: it cannot be built, or its
+        own optional `check_ready()` says so. Asked before a script is written for the page."""
+        check = getattr(self._generator(), "check_ready", None)
+        if callable(check):
+            check()
 
     def _generator(self) -> ImageGenerator:
         if self._image_generator is not None:
@@ -258,7 +269,7 @@ class ComicCompositor:
 
     def _draw_panels(self, canvas, layout_type, panels, left, top, area_w, area_h, h,
                      *, art_style: str, panel_arts: Optional[List[Optional[Image.Image]]],
-                     generator: ImageGenerator) -> List[Optional[Image.Image]]:
+                     generator: Optional[ImageGenerator]) -> List[Optional[Image.Image]]:
         """Draws every panel; returns each panel's original model art (None for procedural art)."""
         originals = []
         for i, quad in enumerate(LAYOUTS[layout_type][1]):
@@ -271,7 +282,8 @@ class ComicCompositor:
 
     def _draw_panel(self, canvas: Image.Image, pts: List[Tuple[float, float]], h: int,
                     panel_data: Dict[str, Any], index: int, art_style: str,
-                    reuse_art: Optional[Image.Image], generator: ImageGenerator) -> Optional[Image.Image]:
+                    reuse_art: Optional[Image.Image],
+                    generator: Optional[ImageGenerator]) -> Optional[Image.Image]:
         """One panel, worked on a tile the size of its bounding box rather than the whole page:
         white under the quad, the art and lettering clipped to the quad shrunk by half a gutter,
         then the black frame. Returns the model's original art."""
@@ -298,7 +310,8 @@ class ComicCompositor:
     def _render_panel(self, canvas: Image.Image, draw: ImageDraw.ImageDraw,
                       box: Tuple[int, int, int, int], text_box: Tuple[int, int, int, int],
                       panel_data: Dict[str, Any], index: int, *, art_style: str,
-                      reuse_art: Optional[Image.Image], generator: ImageGenerator) -> Optional[Image.Image]:
+                      reuse_art: Optional[Image.Image],
+                      generator: Optional[ImageGenerator]) -> Optional[Image.Image]:
         """Render illustration (filling box), then narrator box, speech balloons, and SFX (inside text_box).
         The caller clips to the panel shape and draws the frame. Returns the model's original art."""
         x0, y0, x1, y1 = box

@@ -2,13 +2,16 @@
 reports one and the previous (cpu, int8) otherwise, never a slower float32 CPU load."""
 import subprocess
 import sys
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from server.audio import transcriber
 from server.audio.transcriber import resolve_whisper_device
 from server.config import settings
+from server.generation.builtin.stt import AutoSTT
 
 
 class TestResolveWhisperDevice(unittest.TestCase):
@@ -117,6 +120,63 @@ class TestModelLoading(unittest.TestCase):
                 self.assertEqual(calls[0][1]["device"], device)
                 self.assertEqual(calls[0][1]["compute_type"], compute_type)
                 self.assertIn(f"WHISPER_DEVICE={device}", logs[0])
+
+
+class TestInferenceFallback(unittest.TestCase):
+    """CTranslate2 opens cuBLAS/cuDNN at the first encode, so a GPU without them loads fine
+    and then fails every transcription."""
+
+    def run_with(self, device: str, batches: int = 2, cpu_loads: bool = True, threads: int = 1):
+        loads, barrier = [], threading.Barrier(threads)
+
+        class Model:
+            def __init__(self, size, device, **kwargs):
+                loads.append(device)
+                if device == "cpu" and not cpu_loads:
+                    raise RuntimeError("no memory")
+                self.device = device
+
+            def transcribe(self, audio, **kwargs):
+                def segments():  # decoding happens while the segments are read
+                    if self.device == "cuda":
+                        barrier.wait(10)
+                        raise RuntimeError("Library libcublas.so.12 is not found or cannot be loaded")
+                    yield SimpleNamespace(text=" hello room", compression_ratio=1.0, no_speech_prob=0.0,
+                                          avg_logprob=-0.1)
+                return segments(), None
+
+        stt = AutoSTT()
+        with patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=Model)}), \
+                patch.object(transcriber, "_whisper_model", None), \
+                patch.object(transcriber, "_model_failed", False), \
+                patch.object(transcriber, "_cuda_available", return_value=True), \
+                patch.object(settings, "WHISPER_DEVICE", device), \
+                self.assertLogs("comack.transcriber", level="INFO") as logs, \
+                ThreadPoolExecutor(threads) as pool:
+            heard = list(pool.map(lambda _: stt.transcribe(b"\0\0" * 1600), range(batches)))
+            self.will_fabricate = stt.will_fabricate()
+        return loads, heard, logs.output
+
+    def test_auto_moves_to_the_cpu_and_keeps_the_batch_that_failed(self):
+        loads, heard, logs = self.run_with("auto")
+        self.assertEqual(heard, ["hello room", "hello room"])
+        self.assertEqual(loads, ["cuda", "cpu"])
+        self.assertTrue(any("WARNING" in line and "CPU" in line and "libcublas" in line for line in logs))
+
+    def test_two_batches_failing_together_load_the_cpu_model_once(self):
+        loads, heard, _ = self.run_with("auto", threads=2)
+        self.assertEqual(heard, ["hello room", "hello room"])
+        self.assertEqual(loads, ["cuda", "cpu"])
+
+    def test_an_explicit_cuda_is_never_swapped_for_the_cpu(self):
+        loads, heard, logs = self.run_with("cuda")
+        self.assertEqual((loads, heard), (["cuda"], ["", ""]))
+        self.assertTrue(any("ERROR" in line and "libcublas" in line for line in logs))
+
+    def test_auto_without_a_cpu_model_either_says_so(self):
+        loads, heard, _ = self.run_with("auto", batches=1, cpu_loads=False)
+        self.assertEqual((loads, heard), (["cuda", "cpu"], [""]))
+        self.assertTrue(self.will_fabricate)
 
 
 if __name__ == "__main__":

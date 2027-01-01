@@ -46,6 +46,7 @@ class ComicPipeline:
     async def generate(self, device_id: str) -> dict[str, Any]:
         """One comic for `device_id`, queued in that device's release slot."""
         logger.info(f"Executing comic generation cycle for device '{device_id}'...")
+        await self._check_renderer()
         batch = self._take_batch(device_id)
         script = await self._script_for(device_id).generate_comic_script(batch)
         # Off the event loop: rendering waits for VRAM and runs for minutes; audio must keep flowing.
@@ -56,6 +57,13 @@ class ComicPipeline:
         record = self._record(comic_id, device_id, script)
         self._publish(device_id, record)
         return record
+
+    async def _check_renderer(self) -> None:
+        """Fail before the script is paid for when the page could not be drawn anyway. Optional
+        for a renderer; in a worker thread, since it may have to build the image stage."""
+        check = getattr(self._renderer, "check_ready", None)
+        if callable(check):
+            await asyncio.to_thread(check)
 
     def _take_batch(self, device_id: str) -> list[dict[str, Any]]:
         """Honor the previous issue's lines_wanted_next, oldest notes first."""

@@ -244,6 +244,108 @@ def test_a_slow_probe_of_a_replaced_stage_does_not_overwrite_the_newer_answer():
     assert main_module.stt_fabricating(old) is False
 
 
+# --- (2b) a slow factory: the loop stays free and status keeps answering ---
+
+@pytest.fixture
+def slow_image_factory(monkeypatch):
+    """An image plugin whose factory is stuck until the returned event is set."""
+    real, building, release = registry.create, threading.Event(), threading.Event()
+
+    def create(stage, name, settings, **options):
+        if stage == "image":
+            building.set()
+            release.wait(20)
+        return real(stage, name, settings, **options)
+
+    monkeypatch.setattr(registry, "create", create)
+    settings.STT_BACKEND = "demo"
+    yield building, release
+    release.set()
+
+
+async def _longest_gap(coro) -> float:
+    """The longest time the event loop was held while `coro` ran."""
+    gaps, task = [0.0], asyncio.ensure_future(coro)
+    while not task.done():
+        before = time.monotonic()
+        await asyncio.sleep(0.005)
+        gaps.append(time.monotonic() - before)
+    await task
+    return max(gaps)
+
+
+@pytest.mark.parametrize("already_building", [True, False])
+def test_status_answers_while_a_stage_is_being_built(slow_image_factory, already_building):
+    building, release = slow_image_factory
+    answers = []
+
+    async def ask():
+        if already_building:
+            threading.Thread(target=runtime.stages, daemon=True).start()
+            assert await asyncio.to_thread(building.wait, 10)
+        answers.append(await main_module.get_system_status())
+        answers.append(await main_module.get_plugins())
+        assert not release.is_set()
+
+    started = time.monotonic()
+    assert asyncio.run(_longest_gap(ask())) < 2
+    assert time.monotonic() - started < 15
+    status, plugins = answers
+    assert status["stages"]["image"] == "auto" and status["stages"]["stt_fabricating"] is False
+    assert status["stage_errors"] == plugins["stage_errors"] == {}
+    release.set()
+    assert runtime.stages().image is not None
+
+
+@pytest.mark.parametrize("stage", ["miner", "story"])
+def test_using_a_stage_that_is_slow_to_build_leaves_the_loop_free(stage, monkeypatch):
+    class Slow:
+        async def mine(self, scrambled):
+            return [scrambled]
+
+        async def invent_arc(self, past):
+            return None
+
+    def create(which, name, settings, **options):
+        if which == stage:
+            time.sleep(1.5)
+        return Slow()
+
+    monkeypatch.setattr(registry, "create", create)
+
+    async def use():
+        if stage == "miner":
+            assert await main_module.mine_sentences("x") == ["x"]
+        else:
+            with pytest.raises(RuntimeError, match="did not invent"):
+                await main_module.engine_for("slow-story").get_or_create_active_arc()
+
+    assert asyncio.run(_longest_gap(use())) < 1
+
+
+# --- (2c) the page hears that the check is done ---
+
+@pytest.fixture
+def events(monkeypatch):
+    seen = []
+    monkeypatch.setattr(main_module, "broadcast_event", seen.append)
+    return seen
+
+
+def test_the_end_of_the_speech_check_is_broadcast_after_its_answer_is_known(monkeypatch):
+    stt, seen = WouldFabricate(), []
+    monkeypatch.setattr(main_module, "broadcast_event",
+                        lambda event: seen.append((event, main_module.stt_fabricating(stt))))
+    asyncio.run(main_module._check_stt(stt))
+    assert seen == [({"event": "STAGES_CHECKED"}, True)]
+
+
+def test_a_stage_check_without_a_usable_speech_stage_is_broadcast_too(events):
+    settings.STT_BACKEND = "wisper"
+    asyncio.run(main_module._check_stages())
+    assert events == [{"event": "STAGES_CHECKED"}]
+
+
 def _record_thread(seen: list):
     async def handler():
         seen.append(threading.current_thread())

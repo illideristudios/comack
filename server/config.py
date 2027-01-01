@@ -96,10 +96,15 @@ class Settings(BaseSettings):
         "", description="Model name sent with each request (llama.cpp ignores it; OpenRouter wants e.g. anthropic/claude-3.5-sonnet).")
     LLM_API_KEY: str = Field(
         "", description="Bearer token for the story LLM endpoint (OpenRouter, OpenAI, …). "
-        "Sent on every chat call and the connectivity probe when set (masked in GET /api/config). "
+        "Sent on every story call, on miner calls when the miner uses the same server, and on the "
+        "connectivity probe when set (masked in GET /api/config). "
         "Leave empty for local servers that do not authenticate.")
     MINER_LLM_URL: str = Field(
         "", description="Separate small, fast server for the per-sentence miner pass (empty = LLM_URL).")
+    MINER_LLM_API_KEY: str = Field(
+        "", description="Bearer token for MINER_LLM_URL when that is a different server from LLM_URL "
+        "(another scheme, host or port), which is never sent LLM_API_KEY. Empty = no Authorization header. "
+        "Not used when the miner shares LLM_URL's server (masked in GET /api/config).")
     MINER_LLM_MODEL: str = Field(
         "", description="Model for miner passes (empty = LLM_MODEL). Use a free OpenRouter slug "
         "e.g. openai/gpt-oss-20b:free to keep story on a paid model.")
