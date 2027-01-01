@@ -185,9 +185,30 @@ def test_selector_names_are_matched_the_way_they_are_resolved(client):
     assert runtime.stages().names["story"] == "llm"
 
 
+def test_a_patched_selector_is_stored_as_the_choice_it_matched(client, isolated):
+    """The value GET /api/config reports back must be one of that field's own choices."""
+    body = client.patch("/api/config", json={"STORY_BACKEND": " Canned ", "MINER_BACKEND": ""}).json()
+    assert (body["config"]["STORY_BACKEND"], body["config"]["MINER_BACKEND"]) == ("canned", "auto")
+    assert (settings.STORY_BACKEND, settings.MINER_BACKEND) == ("canned", "auto")
+    assert "STORY_BACKEND=canned\n" in isolated.read_text()
+    fields = client.get("/api/config").json()["fields"]
+    assert body["config"]["STORY_BACKEND"] in fields["STORY_BACKEND"]["choices"]
+
+
+def test_a_selector_that_is_not_text_is_rejected_not_read_as_a_plugin_name(client):
+    """null must not become the speech-to-text plugin called 'none'."""
+    assert client.patch("/api/config", json={"STT_BACKEND": None}).status_code == 400
+    assert settings.STT_BACKEND == "auto"
+
+
 def test_settings_bound_at_pipeline_build_report_restart_required(client):
-    body = client.patch("/api/config", json={
-        "VAD_ENERGY_THRESHOLD": 700, "VAD_SPEECH_PAD_SECONDS": 1.0, "MAX_BUFFERED_SPEECH_SECONDS": 600}).json()
+    body = client.patch("/api/config", json={"VAD_ENERGY_THRESHOLD": 700, "VAD_SPEECH_PAD_SECONDS": 1.0}).json()
     assert set(body["results"].values()) == {"restart_required"}
     fields = client.get("/api/config").json()["fields"]
     assert fields["VAD_ENERGY_THRESHOLD"]["runtime_adjustable"] is False
+
+
+def test_settings_read_at_each_use_report_applied(client):
+    """The speech buffer cap is read per segment and the colour-bin policy per page."""
+    body = client.patch("/api/config", json={"MAX_BUFFERED_SPEECH_SECONDS": 600, "COLOR_BIN": "lazy"}).json()
+    assert body["results"] == {"MAX_BUFFERED_SPEECH_SECONDS": "applied", "COLOR_BIN": "applied"}

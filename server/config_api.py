@@ -38,7 +38,6 @@ RESTART_REQUIRED_FIELDS = {
     "WHISPER_MODEL_SIZE", "WHISPER_DEVICE",  # faster-whisper model cached for process lifetime
     "HF_TOKEN",                              # read at pipeline load; also cached in ~/.cache/huggingface
     "VAD_ENERGY_THRESHOLD", "VAD_SPEECH_PAD_SECONDS",  # a device's audio pipeline keeps the VAD it was built with
-    "MAX_BUFFERED_SPEECH_SECONDS",                     # likewise its speech buffer
 }
 
 # setting -> stage, for the four plugin selectors. They are hot: a change takes effect at
@@ -109,13 +108,20 @@ def selector_choices(stage: str) -> list[str]:
     return [AUTO, *(name for name in registry.names(stage) if name != AUTO)]
 
 
+def normalized_selectors(changes: dict[str, Any]) -> dict[str, Any]:
+    """Selector names the way they are resolved (trimmed, lowercased, empty = `auto`), so the
+    value stored and reported back is one of the field's own choices."""
+    return {name: (value.strip().lower() or AUTO) if name in SELECTOR_STAGES and isinstance(value, str) else value
+            for name, value in changes.items()}
+
+
 def selector_errors(changes: dict[str, Any]) -> list[str]:
     """One readable error per selector naming a plugin that is not installed."""
     errors = []
     for setting, stage in SELECTOR_STAGES.items():
         if setting not in changes:
             continue
-        name, choices = str(changes[setting]).strip().lower(), selector_choices(stage)
+        name, choices = changes[setting], selector_choices(stage)
         if name not in choices:
             errors.append(f"{setting}: {PluginNotFound(stage, name, choices)}")
     return errors
@@ -179,8 +185,8 @@ async def patch_config(updates: dict[str, Any] = Body(..., description="Object o
     # mask ("********") means "unchanged": drop it and keep the stored value instead of
     # persisting the literal mask over the real key. (The settings UI sends only changed
     # fields; this guards every other client of the same API contract.)
-    changes = {name: value for name, value in updates.items()
-               if not (is_secret_field(name) and value == MASKED)}
+    changes = normalized_selectors({name: value for name, value in updates.items()
+                                    if not (is_secret_field(name) and value == MASKED)})
 
     merged = settings.model_dump() | changes
     try:  # full-model validation: same bounds, enums and cross-checks as startup

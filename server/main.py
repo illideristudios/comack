@@ -67,11 +67,6 @@ def broadcast_event(event_data: Dict[str, Any]):
     event_hub.publish(event_data)
 
 
-def _publish(event_data: Dict[str, Any]) -> None:
-    """The event sink handed to use cases: `broadcast_event` as it is named right now."""
-    broadcast_event(event_data)
-
-
 async def mine_sentences(scrambled: str) -> List[str]:
     """Scrambled text -> the rows to store, by the selected miner stage (MINER_BACKEND)."""
     return await runtime.stages().miner.mine(scrambled)
@@ -90,7 +85,7 @@ def _scramble(text: str) -> str:
 
 
 def _intake() -> Intake:
-    return Intake(scramble=_scramble, miner=_SelectedMiner(), notes=db, events=_publish)
+    return Intake(scramble=_scramble, miner=_SelectedMiner(), notes=db, events=broadcast_event)
 
 
 async def mine_and_store(scrambled: str, timestamp: float, duration: float, device_id: str):
@@ -119,7 +114,7 @@ def _comic_pipeline() -> ComicPipeline:
         script_for=engine_for,
         renderer=comic_compositor,
         publisher_for=lambda device_id: pipelines.for_device(device_id).dispatcher,
-        events=_publish,
+        events=broadcast_event,
         default_lines_wanted=settings.DEFAULT_LINES_WANTED,
     )
 
@@ -287,9 +282,13 @@ def _has_story_content(device_id: str) -> bool:
     return bool(db.count_unprocessed_transcripts(device_id) or db.get_recent_comics(limit=1, device_id=device_id))
 
 
-async def _seed_demo_notes(device_id: str) -> None:
-    """DEMO_MODE on a fresh install: the invented transcript goes in through the privacy gate."""
+async def _seed_demo_notes(device_id: str, pools_ready: asyncio.Future | None = None) -> None:
+    """DEMO_MODE on a fresh install: the invented transcript goes in through the privacy gate.
+    `pools_ready` is startup's build of the scrambler word pools: seeding scrambles, and a
+    scramble beside that build would read the corpus a second time."""
     try:
+        if pools_ready is not None:
+            await pools_ready
         seeded = await seed_demo_notes(_intake(), device_id, has_content=lambda: _has_story_content(device_id))
     except Exception as e:
         logger.error(f"Could not seed the demo transcript: {e}")
@@ -298,10 +297,10 @@ async def _seed_demo_notes(device_id: str) -> None:
         logger.info(f"DEMO_MODE: seeded {len(seeded)} room notes from the canned demo transcript.")
 
 
-async def _first_comic(device_id: str = DEFAULT_DEVICE_ID) -> None:
+async def _first_comic(device_id: str = DEFAULT_DEVICE_ID, pools_ready: asyncio.Future | None = None) -> None:
     """Issue #1, generated and revealed at once; in DEMO_MODE, from the canned transcript."""
     if composition.demo_mode(settings):
-        await _seed_demo_notes(device_id)
+        await _seed_demo_notes(device_id, pools_ready)
     await _trigger_cycle_and_dispatch(device_id)
 
 
@@ -335,17 +334,18 @@ async def lifespan(app: FastAPI):
     # queue here (server/pipelines.py).
     pipelines.for_device(DEFAULT_DEVICE_ID)
 
+    pools_ready = spawn(asyncio.to_thread(pools), name="scrambler-pools")  # build scrambler word pools off the event loop
+
     # Ensure at least one initial comic exists so the screen is never blank; in the background,
     # so the API serves while it renders. The default device until identity-aware delivery lands.
     if not db.get_current_displayed_comic(DEFAULT_DEVICE_ID) and not db.get_stealth_hold_comic(DEFAULT_DEVICE_ID):
         logger.info("No existing comic found. Generating initial comic Issue #001...")
-        spawn(_first_comic(), name="initial-comic")
+        spawn(_first_comic(pools_ready=pools_ready), name="initial-comic")
 
     cycle_task = asyncio.create_task(periodic_comic_scheduler())
     transcribe_task = asyncio.create_task(periodic_transcription())
     expiry_task = asyncio.create_task(periodic_prompt_log_expiry())
-    spawn(asyncio.to_thread(pools), name="scrambler-pools")  # build scrambler word pools off the event loop
-    
+
     yield
     
     # Teardown
