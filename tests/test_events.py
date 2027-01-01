@@ -9,9 +9,15 @@ import gc
 import json
 import logging
 import warnings
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from starlette.websockets import WebSocketDisconnect
 
 import server.main as main_module
 from server import tasks
+from server.config import settings
+from server.devices import DeviceRegistry
 from server.events import EventHub
 from server.tasks import spawn
 
@@ -65,6 +71,48 @@ def test_main_broadcast_event_reaps_a_dead_socket():
             main_module.event_subscribers.discard(dead)
 
     assert asyncio.run(run()) is False
+
+
+def test_ws_events_socket_receives_broadcasts_and_leaves_the_hub_on_disconnect():
+    class FakeWebSocket(FakeSocket):
+        url = SimpleNamespace(path="/ws/events")
+        headers = query_params = {}
+        client = SimpleNamespace(host="127.0.0.1")
+
+        def __init__(self):
+            super().__init__()
+            self.hung_up = asyncio.Event()
+
+        async def accept(self):
+            pass
+
+        async def receive_text(self):
+            await self.hung_up.wait()
+            raise WebSocketDisconnect()
+
+    status = SimpleNamespace(get_status=lambda: {"is_speaking": False})
+    fake_pipelines = SimpleNamespace(for_device=lambda device_id: SimpleNamespace(dispatcher=status))
+    fake_db = SimpleNamespace(get_current_displayed_comic=lambda device_id: None,
+                              get_active_arc=lambda device_id: None)
+
+    async def run():
+        ws = FakeWebSocket()
+        handler = asyncio.create_task(main_module.ws_events(ws))
+        await settle()
+        subscribed = ws in main_module.event_subscribers
+        main_module.broadcast_event({"event": "ONE"})
+        await settle()
+        ws.hung_up.set()
+        await handler
+        return ws, subscribed
+
+    with patch.object(main_module, "pipelines", fake_pipelines), patch.object(main_module, "db", fake_db), \
+            patch.object(main_module, "device_registry", DeviceRegistry()), patch.object(settings, "WEB_TOKEN", ""):
+        ws, subscribed = asyncio.run(run())
+    assert subscribed
+    assert [json.loads(text)["event"] for text in ws.sent] == ["INIT_SNAPSHOT", "ONE"]
+    assert ws not in main_module.event_subscribers
+    assert ws not in main_module.event_hub._channels
 
 
 def test_slow_subscriber_does_not_delay_others():

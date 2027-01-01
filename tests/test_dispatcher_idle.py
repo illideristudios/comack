@@ -148,6 +148,29 @@ def test_speech_keeps_the_comic_held_and_wakes_at_most_once_a_second():
     assert delays and all(0.25 <= d <= 1.0 for d in delays)
 
 
+def test_gate_lowered_while_waiting_is_seen_within_the_wake_cap():
+    """SNEAKY_SILENCE_SECONDS is hot-adjustable (PATCH /api/config): the monitor
+    must not sleep through the whole of a long gate the user has since turned off."""
+    fake_db, dispatched, delays = FakeDB(), [], []
+
+    async def run():
+        async def sleep_while_the_user_turns_the_gate_off(delay):
+            delays.append(delay)
+            settings.SNEAKY_SILENCE_SECONDS = 0
+            await asyncio.sleep(0)
+
+        dispatcher = SneakyDispatcher(FakeVAD(), "living-room", dispatched.append,
+                                      sleep=sleep_while_the_user_turns_the_gate_off)
+        dispatcher.queue_comic(dict(COMIC))
+        await settle(20)
+        return dispatcher._task.done()
+
+    with patch.object(sd, "db", fake_db), patch.object(settings, "SNEAKY_SILENCE_SECONDS", 3600):
+        done = asyncio.run(run())
+    assert delays == [sd.MAX_WAKE_SECONDS]
+    assert len(dispatched) == 1 and done
+
+
 def test_gate_zero_releases_on_first_tick():
     fake_db, dispatched = FakeDB(), []
 

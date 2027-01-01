@@ -16,6 +16,7 @@ logger = logging.getLogger("comack.sneaky")
 
 MIN_WAKE_SECONDS = 0.25   # floor between checks, so a nearly-met gate never spins
 SPEECH_WAKE_SECONDS = 1.0  # while the room talks the gate cannot be timed: look again soon
+MAX_WAKE_SECONDS = 15.0   # SNEAKY_SILENCE_SECONDS is hot-adjustable: a lowered gate is seen this soon
 
 
 class SneakyDispatcher:
@@ -101,7 +102,7 @@ class SneakyDispatcher:
     def _next_wake_seconds(self) -> float:
         """The silence still owed, rather than a fixed poll."""
         owed = max(MIN_WAKE_SECONDS, settings.SNEAKY_SILENCE_SECONDS - self.vad.current_silence_seconds)
-        return min(owed, SPEECH_WAKE_SECONDS) if self.vad.is_speaking else owed
+        return min(owed, SPEECH_WAKE_SECONDS if self.vad.is_speaking else MAX_WAKE_SECONDS)
 
     def _release_if_quiet(self):
         comic = self.pending_comic
