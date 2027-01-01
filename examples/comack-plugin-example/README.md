@@ -27,8 +27,8 @@ curl -s localhost:8000/api/plugins     # image: "resolved": "checkerboard", sour
 Optional: `COMACK_PLUGIN_CHECKERBOARD_SQUARE=12` sets the square size in pixels
 (default 24).
 
-A mistyped name (`IMAGE_BACKEND=checkerbord`) stops the server at startup with the list
-of installed image plugins and the closest match.
+A mistyped name (`IMAGE_BACKEND=checkerbord`) disables the image stage only: the
+server starts and logs the list of installed image plugins and the closest match.
 
 ## How it is wired
 

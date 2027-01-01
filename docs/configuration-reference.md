@@ -212,11 +212,12 @@ server behaves exactly as it did before these settings existed.
   finishes with the plugin it started with.
 - **A name that is not installed.** `PATCH /api/config` rejects it (HTTP 400)
   with the installed names and the closest match. Written in `.env` or the
-  environment, it **stops the server at startup**: the log ends with, for
-  example, `No image plugin named 'stubb'. Available: auto, diffusers, openai,
-  stub. Did you mean 'stub'?` and `Application startup failed`. All four
-  stages are built together, so one bad selector stops all of them; fix the
-  line and start again.
+  environment, it **disables that stage only**: the server starts, logs an
+  error such as `The image stage cannot run: IMAGE_BACKEND=stubb: No image
+  plugin named 'stubb'. Available: auto, diffusers, openai, stub. Did you mean
+  'stub'?`, and lists it under `stage_errors` in `GET /api/status` and `GET
+  /api/plugins`. Choose a valid name on the Settings page, or fix the line and
+  restart.
 
 **Plugin options.** A plugin's own options are passed with the convention
 `COMACK_PLUGIN_<NAME>_<KEY>`: with the example plugin installed,

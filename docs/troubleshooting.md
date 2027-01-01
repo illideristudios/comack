@@ -28,18 +28,18 @@ Comack configuration is invalid:
   Value error, COMIC_MIN_MINUTES (5000.0) must not exceed COMIC_MAX_MINUTES (720.0)
 ```
 
-**`No image plugin named 'stubb'. Available: auto, diffusers, openai, stub.
-Did you mean 'stub'?` followed by `Application startup failed`** — one of
+**`The image stage cannot run: IMAGE_BACKEND=stubb: No image plugin named
+'stubb'. Available: auto, diffusers, openai, stub. Did you mean 'stub'?`** — one of
 `STT_BACKEND`, `MINER_BACKEND`, `STORY_BACKEND` or `IMAGE_BACKEND` names a
 plugin that is not installed in the environment the server runs in: a typo,
 or a third-party plugin that was installed into a different venv. The server
-refuses to start rather than run with a stage missing, so the dashboard cannot
-be used to repair it. Fix the line in `.env` (or the environment variable) and
-start again; `auto` is always valid. The same mistake made on the Settings
+runs without that stage, so nothing that needs it (here, comics) is produced
+until you choose an installed name on the Settings page, or fix the line in
+`.env` (or the environment variable) and restart; `auto` is always valid. The same mistake made on the Settings
 page or through `PATCH /api/config` is rejected with that message and changes
 nothing. [plugins.md](plugins.md#selecting-a-plugin) has the details.
 
-**`Unknown setting XYZ in the environment` warning** — a variable that looks
+**`Unknown setting XYZ in the environment` (or `in the env file`) warning** — a variable that looks
 Comack-related (prefixes like `LLM_`, `FLUX_`, `COMIC_`, …) matches no
 setting. Harmless, but it's usually a typo or a name from an older release;
 the log suggests the closest real name when there is one. Current names:

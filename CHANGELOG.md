@@ -74,9 +74,10 @@ All notable changes to Comack are recorded here. The format follows
   everywhere. `run_server.sh` reloads on code changes only with `--dev`, and
   requires the checkout's `.venv`; without one it points at
   `python -m server`.
-- A plugin selector naming a plugin that is not installed stops the server at
-  startup with the installed names and the closest match. `PATCH /api/config`
-  rejects it with the same message.
+- A plugin selector naming a plugin that is not installed disables that stage
+  only. The server starts, logs the installed names and the closest match, and
+  reports them under `stage_errors` in `/api/status` and `/api/plugins`.
+  `PATCH /api/config` rejects such a name with the same message.
 - `PATCH /api/config` applies the selectors, `DEMO_MODE`,
   `MAX_BUFFERED_SPEECH_SECONDS` and `COLOR_BIN` without a restart, and reports
   `restart_required` for the two `VAD_*` fields.

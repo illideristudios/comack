@@ -185,7 +185,7 @@ def test_quoted_log_lines_come_from_the_logger_they_name(doc):
 def test_plugin_guide_describes_selection_as_the_server_does_it():
     text = " ".join(read("docs/plugins.md").split())
     assert "Restart the server after changing a selector" not in text
-    for needed in ("stops the server at startup", "`entry_point`", "COMACK_PLUGIN_CHECKERBOARD_SQUARE",
+    for needed in ("disables that stage only", "`entry_point`", "COMACK_PLUGIN_CHECKERBOARD_SQUARE",
                    "uv pip install", "tests/contracts"):
         assert needed in text, needed
 

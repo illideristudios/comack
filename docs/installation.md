@@ -131,7 +131,7 @@ INFO:     Waiting for application startup.
 comack.main: Generation stages: stt=auto, miner=llm, story=llm, image=auto
 comack.main: WEB_TOKEN is unset while binding 0.0.0.0 — every HTTP/WS surface is open to the network. …
 comack.main: No existing comic found. Generating initial comic Issue #001...
-comack.transcriber: Could not load faster-whisper: No module named 'faster_whisper'. Falling back to conversational mock/fallback transcriber.
+comack.transcriber: Could not load faster-whisper: No module named 'faster_whisper'. No Whisper model is available to this server.
 comack.main: Speech is NOT being transcribed: no Whisper model could be loaded, so the speech-to-text stage is substituting canned phrases for what was said, …
 comack.main: ⚡ Nothing held; generating a comic for immediate display...
 comack.application.comic_pipeline: Executing comic generation cycle for device 'default'...
@@ -152,8 +152,9 @@ Three of those lines deserve a second look:
 
 - **`Generation stages`** names the plugin running each pipeline stage.
   `GET /api/plugins` reports the same, with everything installed. A stage
-  name in `.env` that is not installed stops the server right here, with the
-  list of names that are ([plugins.md](plugins.md#selecting-a-plugin)).
+  name in `.env` that is not installed is reported right after it as an error,
+  with the list of names that are; only that stage is disabled
+  ([plugins.md](plugins.md#selecting-a-plugin)).
 - **`WEB_TOKEN is unset while binding 0.0.0.0`**: the default is open access
   on every interface, for a trusted LAN or tailnet. Set `HOST=127.0.0.1` or a
   `WEB_TOKEN` otherwise ([self-hosting](self-hosting.md#access-token-web_token)).

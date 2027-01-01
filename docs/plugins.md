@@ -83,17 +83,18 @@ STORY_BACKEND=canned
 
 ### A name that is not installed
 
-All four stages are built together, so one wrong name stops all of them. What happens
-depends on where the name was written:
+What happens depends on where the name was written:
 
-- **In `.env` or the environment, it stops the server at startup.** The log ends with
-  the error and `Application startup failed`:
+- **In `.env` or the environment, it disables that stage only.** The server starts, the
+  other stages work, and the log has an error:
 
   ```
-  server.generation.errors.PluginNotFound: No image plugin named 'stubb'. Available: auto, diffusers, openai, stub. Did you mean 'stub'?
+  The image stage cannot run: IMAGE_BACKEND=stubb: No image plugin named 'stubb'. Available: auto, diffusers, openai, stub. Did you mean 'stub'?
   ```
 
-  Fix the line and start again. The usual causes are a typo and a plugin installed into
+  `GET /api/status` and `GET /api/plugins` report the same text under `stage_errors`.
+  Choose a valid name on the Settings page, which applies at once, or fix the line and
+  restart. A plugin whose factory raises is reported the same way. The usual causes are a typo and a plugin installed into
   a different environment from the one the server runs in.
 - **Through the Settings page or `PATCH /api/config`, it is rejected** with HTTP 400 and
   the same message, and nothing changes.

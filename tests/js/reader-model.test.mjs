@@ -96,9 +96,9 @@ test('without a list of saved panel images every panel is probed', () => {
 });
 
 test('a comic that lists its saved panel images is asked for exactly those', () => {
-  const comic = { issue_number: 7, panel_count: 3, panel_images: [1, 3] };
+  const comic = { issue_number: 7, panel_count: 3, panel_art: [1, 3] };
   assert.deepEqual(panelSources(comic).map((p) => p.index), [1, 3]);
-  assert.deepEqual(panelSources({ ...comic, panel_images: [] }), []);   // procedural page: no request, no 404
+  assert.deepEqual(panelSources({ ...comic, panel_art: [] }), []);   // procedural page: no request, no 404
 });
 
 test('a comic without a panel count has no panel art to ask for', () => {

@@ -8,7 +8,6 @@ import pytest
 
 from server.config import settings
 from server.generation import registry, runtime
-from server.generation.errors import PluginNotFound
 from server.generation.ports import PanelRequest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -136,9 +135,7 @@ def test_a_mistyped_selector_names_the_installed_plugin_it_probably_meant(pip_in
     settings.IMAGE_BACKEND = "checkerbord"
     runtime.reset()
 
-    with pytest.raises(PluginNotFound) as error:
-        runtime.stages()
+    message = runtime.problems()["image"]
 
-    message = str(error.value)
     assert "No image plugin named 'checkerbord'" in message
     assert "checkerboard" in message and "Did you mean 'checkerboard'?" in message

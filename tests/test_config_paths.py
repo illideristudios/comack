@@ -5,6 +5,7 @@ fresh interpreter: that is the only way to exercise the import-time behaviour.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,10 +24,10 @@ print(json.dumps({
 """
 
 
-def run_python(code: str, **overrides: str) -> dict:
+def run_python(code: str, cwd: Path = REPO, **overrides: str) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMACK_")}
     env.update(overrides)
-    done = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env,
+    done = subprocess.run([sys.executable, "-c", code], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -70,11 +71,17 @@ print(json.dumps({"port": config.settings.PORT, "env_file": str(config.ENV_FILE)
     assert env_file.read_text(encoding="utf-8").splitlines() == ["PORT=9123", "HOST=127.0.0.1"]
 
 
-def test_defaults_unchanged_without_overrides():
-    seen = run_python(PROBE)
+def test_defaults_unchanged_without_overrides(tmp_path):
+    # From a copy: with no overrides the checkout's own .env and data/ would be used.
+    checkout = tmp_path.resolve() / "checkout"
+    shutil.copytree(REPO / "server", checkout / "server", ignore=shutil.ignore_patterns("__pycache__"))
+    before = repo_data_listing()
 
-    assert seen["data"] == str(REPO / "data")
-    assert seen["comics"] == str(REPO / "data" / "comics")
-    assert seen["audio"] == str(REPO / "data" / "audio")
-    assert seen["db"] == str(REPO / "data" / "comack.db")
-    assert seen["env_file"] == str(REPO / ".env")
+    seen = run_python(PROBE, cwd=checkout)
+
+    assert seen["data"] == str(checkout / "data")
+    assert seen["comics"] == str(checkout / "data" / "comics")
+    assert seen["audio"] == str(checkout / "data" / "audio")
+    assert seen["db"] == str(checkout / "data" / "comack.db")
+    assert seen["env_file"] == str(checkout / ".env")
+    assert repo_data_listing() == before

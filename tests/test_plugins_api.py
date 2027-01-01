@@ -140,7 +140,8 @@ def test_config_lists_each_selector_as_an_enum_of_installed_plugins(client):
         assert fields[setting]["value_type"] == "enum"
         assert fields[setting]["choices"] == ["auto", *[n for n in names if n != "auto"]]
         assert fields[setting]["runtime_adjustable"] is True
-    assert fields["IMAGE_BACKEND"]["choices"] == ["auto", "diffusers", "openai", "stub"]
+    # A superset: a developer may have a third-party plugin (the docs' example) installed.
+    assert {"auto", "diffusers", "openai", "stub"} <= set(fields["IMAGE_BACKEND"]["choices"])
     assert fields["WHISPER_DEVICE"]["choices"] == ["cuda", "cpu", "auto"]  # Literal fields unchanged
 
 
