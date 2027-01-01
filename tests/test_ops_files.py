@@ -51,6 +51,24 @@ def run(args, *, cwd=None, path_prefix: Path | None = None, env=None, stdin=""):
                           capture_output=True, text=True, timeout=60)
 
 
+def venv_without_pip(tree: Path, log: Path, installed: Path) -> None:
+    """A venv as `uv venv` makes it: a python with no pip module. It reports Comack as
+    installed once `installed` exists."""
+    write_stub(tree / ".venv" / "bin", "python",
+               f'echo "python $*" >> "{log}"\n'
+               f'case "$*" in\n'
+               f'  "-m pip"*) echo "No module named pip" >&2; exit 1 ;;\n'
+               f'  *importlib.metadata*) [ -f "{installed}" ]; exit ;;\n'
+               f'esac\necho "ARGS=$*"\n')
+
+
+def uv_stub(stubs: Path, log: Path, installed: Path) -> None:
+    write_stub(stubs, "uv", f'echo "uv $*" >> "{log}"\ntouch "{installed}"\n')
+
+
+SYSTEM_PATH = "/usr/bin:/bin"  # no uv, no pip: only what every machine has
+
+
 # ── systemd unit ─────────────────────────────────────────────────────────────
 
 def test_unit_lets_a_fresh_install_download_models():
@@ -88,8 +106,8 @@ def setup_tree(tmp_path):
     return tree
 
 
-def run_setup(tree: Path, *flags: str):
-    return run([BASH, tree / "scripts" / "setup.sh", *flags], cwd=tree, path_prefix=tree.parent / "stubs")
+def run_setup(tree: Path, *flags: str, env=None):
+    return run([BASH, tree / "scripts" / "setup.sh", *flags], cwd=tree, path_prefix=tree.parent / "stubs", env=env)
 
 
 def test_setup_renders_a_unit_that_honours_settings(setup_tree):
@@ -116,16 +134,48 @@ def test_setup_no_systemd_never_asks_for_root(setup_tree, tmp_path):
     assert "--no-systemd" in result.stdout
 
 
+def test_setup_no_systemd_next_steps_do_not_mention_systemctl(setup_tree):
+    result = run_setup(setup_tree, "--no-systemd")
+
+    next_steps = result.stdout.split("Next steps:", 1)[1]
+    assert "systemctl" not in next_steps
+    assert "./run_server.sh" in next_steps
+
+
 def test_setup_dev_installs_the_dev_extra(setup_tree):
-    # pip show answers "not installed" so the install commands actually run.
+    # "is it installed?" answers no, so the install commands actually run.
     log = setup_tree / "python-calls.log"
     write_stub(setup_tree / ".venv" / "bin", "python",
-               f'echo "$@" >> "{log}"\ncase "$*" in *"pip show"*) exit 1 ;; esac\nexit 0\n')
+               f'echo "$@" >> "{log}"\ncase "$*" in *importlib.metadata*) exit 1 ;; esac\nexit 0\n')
 
     result = run_setup(setup_tree, "--dev", "--no-systemd")
 
     assert result.returncode == 0, result.stderr
     assert "-m pip install -e .[dev]" in log.read_text(encoding="utf-8")
+
+
+def test_setup_installs_with_uv_into_a_venv_that_has_no_pip(setup_tree, tmp_path):
+    log = setup_tree / "calls.log"
+    venv_without_pip(setup_tree, log, installed=setup_tree / "never")  # every "installed?" says no
+    uv_stub(tmp_path / "stubs", log, installed=setup_tree / "uv-ran")
+
+    result = run_setup(setup_tree, "--dev", "--no-systemd")
+
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "uv pip install --python .venv/bin/python -e .\n" in calls
+    assert "uv pip install --python .venv/bin/python -e .[dev]\n" in calls
+    assert "python -m pip install" not in calls
+
+
+def test_setup_with_neither_pip_nor_uv_says_how_to_fix_it(setup_tree):
+    venv_without_pip(setup_tree, setup_tree / "calls.log", setup_tree / "installed")
+
+    result = run_setup(setup_tree, "--no-systemd", env={"PATH": SYSTEM_PATH})
+
+    assert result.returncode == 1
+    assert "pip" in result.stderr and "uv" in result.stderr
+    assert not (setup_tree / ".env").exists()  # stopped at the install step
 
 
 def test_setup_leaves_an_existing_env_file_alone(setup_tree):
@@ -156,6 +206,13 @@ def test_run_server_without_a_venv_says_how_to_get_one(run_tree):
 
     assert result.returncode == 1
     assert "scripts/setup.sh" in result.stderr
+
+
+def test_run_server_without_a_venv_names_the_launcher_that_needs_none(run_tree):
+    """Comack installed some other way (conda, a system-wide pip) has no .venv here."""
+    result = run([BASH, run_tree / "run_server.sh"])
+
+    assert "python -m server" in result.stderr
 
 
 def test_run_server_uses_the_launcher_and_reloads_only_for_dev(run_tree):
@@ -354,8 +411,15 @@ def demo_tree(tmp_path):
     return tree
 
 
-def run_demo(tree: Path, *args: str, cwd=None):
-    return run([BASH, tree / "scripts" / "demo.sh", *args], cwd=cwd or tree)
+def run_demo(tree: Path, *args: str, cwd=None, env=None, path_prefix=None):
+    # HOST / PORT exported by the machine running the tests would be honoured, as they should.
+    clean = {name: "" for name in ("HOST", "PORT")}
+    return run([BASH, tree / "scripts" / "demo.sh", *args], cwd=cwd or tree,
+               env={**clean, **(env or {})}, path_prefix=path_prefix)
+
+
+def demo_url(result) -> str:
+    return re.search(r"Dashboard: (\S+)", result.stdout).group(1)
 
 
 def reported(result) -> dict[str, str]:
@@ -420,6 +484,50 @@ def test_demo_port_option_reaches_the_launcher(demo_tree):
 
     assert reported(result)["ARGS"] == "-m server --port 8123"
     assert "http://127.0.0.1:8123/" in result.stdout
+
+
+def test_demo_url_follows_the_host_and_port_in_its_settings_file(demo_tree):
+    run_demo(demo_tree)
+    env_file = demo_tree / "data" / "demo" / "demo.env"
+    edited = env_file.read_text(encoding="utf-8").replace("HOST=127.0.0.1", "HOST=192.0.2.7")
+    env_file.write_text(edited.replace("PORT=8000", "PORT=8123"), encoding="utf-8")
+
+    assert demo_url(run_demo(demo_tree)) == "http://192.0.2.7:8123/"
+
+
+def test_demo_url_follows_host_and_port_from_the_environment(demo_tree):
+    """Real environment variables outrank the settings file in the server, so they must
+    in the printed URL too."""
+    result = run_demo(demo_tree, env={"HOST": "192.0.2.9", "PORT": "8200"})
+
+    assert demo_url(result) == "http://192.0.2.9:8200/"
+
+
+def test_demo_url_for_a_bind_to_every_interface_is_one_a_browser_can_open(demo_tree):
+    assert demo_url(run_demo(demo_tree, env={"HOST": "0.0.0.0"})) == "http://127.0.0.1:8000/"
+
+
+def test_demo_installs_with_uv_into_a_venv_that_has_no_pip(demo_tree, tmp_path):
+    log, installed = demo_tree / "calls.log", demo_tree / "installed"
+    venv_without_pip(demo_tree, log, installed)
+    uv_stub(tmp_path / "stubs", log, installed)
+
+    result = run_demo(demo_tree, path_prefix=tmp_path / "stubs")
+
+    assert result.returncode == 0, result.stderr
+    root = demo_tree.resolve()
+    assert f"uv pip install --python {root}/.venv/bin/python -e {root}\n" in log.read_text(encoding="utf-8")
+    assert reported(result)["ARGS"] == "-m server"
+
+
+def test_demo_with_neither_pip_nor_uv_says_how_to_fix_it(demo_tree):
+    venv_without_pip(demo_tree, demo_tree / "calls.log", demo_tree / "installed")
+
+    result = run_demo(demo_tree, env={"PATH": SYSTEM_PATH})
+
+    assert result.returncode == 1
+    assert "pip" in result.stderr and "uv" in result.stderr
+    assert "ARGS=" not in result.stdout  # no server was started
 
 
 def test_demo_refuses_a_python_too_old_before_making_a_venv(tmp_path):

@@ -7,7 +7,9 @@
 # core, and the privacy scrambler fetches its NLTK word lists.
 #
 # The demo keeps its own settings file and data directory (data/demo/), so a
-# real .env and real data/ in this checkout are never read or written.
+# real .env and real data/ in this checkout are never read or written. The
+# settings are written there, not shipped as presets/demo.env, because every
+# file in presets/ is offered as a hardware profile by the setup wizard.
 set -euo pipefail
 
 usage() {
@@ -20,8 +22,9 @@ Start Comack in demo mode and print the dashboard URL.
   -h, --help   show this help
 
 The first run creates .venv and installs the light core (no torch, no
-diffusers). Demo settings and data live in data/demo/; delete that directory
-to start the demo over.
+diffusers). Demo settings (data/demo/demo.env) and data live in data/demo/;
+delete that directory to start the demo over. HOST and PORT come from that
+file, or from the environment when exported there.
 EOF
 }
 
@@ -53,6 +56,20 @@ VENV_PY="$ROOT/.venv/bin/python"
 DEMO_DIR="$ROOT/data/demo"
 DEMO_ENV="$DEMO_DIR/demo.env"
 DEMO_HOST="127.0.0.1"
+DEMO_PORT="8000"
+
+# pip when the venv has it; uv for a venv made by `uv venv`, which has none.
+install_editable() {
+    if "$VENV_PY" -m pip --version >/dev/null 2>&1; then
+        "$VENV_PY" -m pip install -e "$1"
+    elif command -v uv >/dev/null 2>&1; then
+        uv pip install --python "$VENV_PY" -e "$1"
+    else
+        echo "error: .venv has no pip, and uv is not on PATH, so Comack cannot be installed into it." >&2
+        echo "       Run '$VENV_PY -m ensurepip', or remove .venv and re-run." >&2
+        exit 1
+    fi
+}
 
 ensure_venv() {
     if [ ! -x "$VENV_PY" ]; then
@@ -71,7 +88,7 @@ ensure_venv() {
     # whose install failed or was interrupted is finished by the next one.
     if ! "$VENV_PY" -c 'import importlib.metadata as m; m.version("comack")' >/dev/null 2>&1; then
         echo "== Installing the light core into .venv"
-        "$VENV_PY" -m pip install -e "$ROOT"
+        install_editable "$ROOT"
     fi
 }
 
@@ -87,7 +104,7 @@ seed_demo_settings() {
 DEMO_MODE=true
 # Loopback only: the demo has no access token.
 HOST=$DEMO_HOST
-PORT=8000
+PORT=$DEMO_PORT
 # Skip the first-run wizard: there is nothing to configure.
 ONBOARDED=true
 # Show each comic as soon as it is drawn.
@@ -98,14 +115,25 @@ FLUX_API_URL=
 EOF
 }
 
-demo_port() {
-    if [ -n "$PORT_OVERRIDE" ]; then
-        printf '%s' "$PORT_OVERRIDE"
-        return 0
+# What the server will use for a setting: the exported environment variable,
+# else the demo settings file, else the default. Usage: demo_setting NAME DEFAULT
+demo_setting() {
+    local value="${!1:-}"
+    if [ -z "$value" ]; then
+        value="$(sed -n "s/^$1=//p" "$DEMO_ENV" | tail -n 1 | tr -d '[:space:]')"
     fi
-    local port
-    port="$(sed -n 's/^PORT=//p' "$DEMO_ENV" | tail -n 1 | tr -d '[:space:]')"
-    printf '%s' "${port:-8000}"
+    printf '%s' "${value:-$2}"
+}
+
+# Where a browser on this machine reaches the server.
+demo_url() {
+    local host port
+    host="$(demo_setting HOST "$DEMO_HOST")"
+    port="${PORT_OVERRIDE:-$(demo_setting PORT "$DEMO_PORT")}"
+    case "$host" in
+        0.0.0.0 | ::) host="127.0.0.1" ;;  # every interface: loopback is one of them
+    esac
+    printf 'http://%s:%s/' "$host" "$port"
 }
 
 ensure_venv
@@ -122,7 +150,7 @@ if [ -n "$PORT_OVERRIDE" ]; then
 fi
 
 echo "== Comack demo: no LLM, GPU or model download needed"
-echo "   Dashboard: http://$DEMO_HOST:$(demo_port)/"
+echo "   Dashboard: $(demo_url)"
 echo "   Settings:  $DEMO_ENV"
 echo "   Stop with Ctrl-C."
 exec "$VENV_PY" -m server ${server_args[@]+"${server_args[@]}"}
