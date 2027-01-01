@@ -1,0 +1,450 @@
+/*
+ * Shared stylesheet for the dashboard (index.html, Tailwind via CDN) and the
+ * reader (reader.html, hand-written CSS). It owns:
+ *   1. the design tokens: the ONE place colours are declared. index.html
+ *      feeds them into its Tailwind theme, so utility classes and
+ *      hand-written rules agree;
+ *   2. accessibility rules that must hold everywhere: focus ring, reduced
+ *      motion, touch-target sizes, screen-reader-only text;
+ *   3. components used on both pages (token prompt, lightbox), which therefore
+ *      cannot rely on Tailwind;
+ *   4. a readable fallback for the dashboard when the Tailwind CDN is
+ *      unreachable (html.no-tw, set by index.html).
+ * No build step: this file is served as written.
+ */
+
+/* ── 1. tokens ───────────────────────────────────────────────────────────
+ * Text tokens are checked for WCAG AA contrast by tests/test_static_html.py.
+ */
+:root {
+  /* surfaces, darkest first */
+  --ink: #1c1916;
+  --ink-2: #26211c;
+  --ink-3: #342e27;
+  --line: #3d362e;
+  --line-strong: #5c5348;
+  --paper: #f3ece2;
+
+  /* text on the dark surfaces, strongest first */
+  --text: #f0ebe3;
+  --mist: #cfc6b8;
+  --fog: #a39a8e;
+  /* muted text on --paper (--fog is only 2.4:1 there) */
+  --on-paper-muted: #5c5348;
+
+  /* accent: --accent for borders and marks, --accent-soft for text,
+     --accent-strong / --accent-hover as button fills under --on-accent */
+  --accent: #2a9d8f;
+  --accent-soft: #7dd3c0;
+  --accent-strong: #1a6b62;
+  --accent-hover: #1f7a6f;
+  --on-accent: #ffffff;
+
+  /* status */
+  --hold: #d4a017;
+
+  --focus: #7dd3c0;
+  --touch: 44px;
+
+  --font-sans: 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+/* ── 2. accessibility ────────────────────────────────────────────────── */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* One visible keyboard focus ring. !important because view code carries
+   Tailwind's focus:outline-none, which would otherwise erase it. */
+:focus-visible {
+  outline: 2px solid var(--focus) !important;
+  outline-offset: 2px !important;
+}
+/* On paper-coloured surfaces the pale ring disappears; use the dark accent. */
+.epaper-frame :focus-visible,
+.page :focus-visible,
+[class~="bg-[var(--paper)]"] :focus-visible {
+  outline-color: var(--accent-strong) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Touch targets: at least 44px on touch screens and phone-width windows. */
+@media (pointer: coarse), (max-width: 640px) {
+  button,
+  select,
+  summary,
+  input:not([type="checkbox"]):not([type="radio"]),
+  .touch-target {
+    min-height: var(--touch);
+  }
+  button {
+    min-width: var(--touch);
+  }
+  /* Links in the page body and header (view code adds its own, e.g. the
+     device cards' "Open" link) and labels that wrap a checkbox. */
+  main a,
+  header a,
+  label.touch-target {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch);
+    min-width: var(--touch);
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-width: 24px;
+    min-height: 24px;
+  }
+}
+
+/* Muted text that view code places on paper: --fog fails contrast there. */
+[class~="bg-[var(--paper)]"] [class~="text-[var(--fog)]"] {
+  color: var(--on-paper-muted);
+}
+
+/* Long ids, hostnames and URLs wrap instead of widening the page. */
+.mono {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+/* ...but short pills and button labels keep their words whole. */
+button.mono,
+.mono[class~="rounded"],
+.mono[class~="rounded-full"] {
+  overflow-wrap: normal;
+}
+
+/* ── 3. shared components ────────────────────────────────────────────── */
+
+.card {
+  background: color-mix(in srgb, var(--ink-2) 92%, #000);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+}
+
+/* Header view switcher: the current view is marked with aria-current. */
+.nav-tab {
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fog);
+  cursor: pointer;
+}
+.nav-tab:hover {
+  color: var(--mist);
+}
+.nav-tab[aria-current="page"] {
+  color: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+/* Modal (token prompt). Works without Tailwind: reader.html uses it too. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.8);
+}
+.modal-card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 28rem;
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.6);
+  color: var(--text);
+  font-family: var(--font-sans);
+}
+.modal-title {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text);
+}
+.modal-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--mist);
+}
+.modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.modal-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--mist);
+}
+.modal-card .field-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--touch);
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--text);
+  background: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 0.5rem;
+}
+.modal-card .btn-primary {
+  width: 100%;
+  min-height: var(--touch);
+  padding: 8px 16px;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent-strong);
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+.modal-card .btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+/* Lightbox. display is toggled inline by lightbox.js (none | flex). */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(8px, 3vw, 24px);
+  background: rgba(12, 10, 8, 0.9);
+  cursor: zoom-out;
+}
+.lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.55);
+  background: #111;
+  cursor: default;
+}
+.lightbox .lightbox-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: var(--touch);
+  height: var(--touch);
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.7);
+  color: var(--text);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* Series bible (dashboard arc cards and the reader). */
+.arc-bible {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+}
+.arc-bible > summary {
+  cursor: pointer;
+  padding: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-soft);
+  user-select: none;
+}
+.arc-bible-body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+.arc-bible-label {
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fog);
+}
+.arc-bible-value {
+  margin: 0;
+  color: var(--text);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+ul.arc-bible-value {
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  white-space: normal;
+}
+
+/* ── 4. dashboard without Tailwind ───────────────────────────────────────
+ * index.html adds .no-tw to <html> when the CDN script did not load. Nearly
+ * all dashboard layout is utility classes, so without this every view would
+ * show at once as unstyled text. This is a plain single-column rendering:
+ * readable and usable, not pretty.
+ */
+html.no-tw .hidden {
+  display: none !important;
+}
+html.no-tw body {
+  margin: 0;
+  line-height: 1.5;
+}
+html.no-tw * {
+  box-sizing: border-box;
+}
+html.no-tw header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--ink-2);
+  border-bottom: 1px solid var(--line);
+}
+html.no-tw header > *,
+html.no-tw header nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+html.no-tw h1,
+html.no-tw h2,
+html.no-tw h3,
+html.no-tw p {
+  margin: 0;
+}
+html.no-tw main > section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 16px;
+}
+html.no-tw main > section > div,
+html.no-tw .card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+html.no-tw .card {
+  padding: 16px;
+}
+html.no-tw img {
+  max-width: 100%;
+  height: auto;
+}
+html.no-tw a {
+  color: var(--accent-soft);
+}
+html.no-tw button:not(.nav-tab),
+html.no-tw select,
+html.no-tw input:not([type="checkbox"]) {
+  font: inherit;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--ink-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+html.no-tw button {
+  cursor: pointer;
+}
+html.no-tw input:not([type="checkbox"]),
+html.no-tw select {
+  width: 100%;
+  background: var(--ink);
+}
+html.no-tw label {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--mist);
+}
+html.no-tw .epaper-frame {
+  padding: 12px;
+  border-radius: 1rem;
+}
+/* the first-run wizard is a fixed overlay built from utilities */
+html.no-tw #onboarding-root > div {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow-y: auto;
+  padding: 16px;
+  background: var(--ink);
+}
+html.no-tw #onboarding-root > div > div {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 40rem;
+  margin: 0 auto;
+}
+
+/* Keyboard users can jump past the header (shown only while focused). */
+.skip-link {
+  position: absolute;
+  left: 8px;
+  top: -100px;
+  z-index: 200;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+}
+.skip-link:focus {
+  top: 8px;
+}
+/* The skip link lands on <main>, which needs no ring of its own. */
+#main:focus-visible {
+  outline: none !important;
+}

@@ -1,15 +1,19 @@
 /**
- * Dashboard entry point: wires the token challenge, tabs, WebSocket,
+ * Dashboard entry point: wires the token challenge, view switcher, WebSocket,
  * dashboard/archive/settings views, and the first-run onboarding wizard.
+ *
+ * Imports carry no ?v= tag: the import map in index.html stamps every module
+ * URL with the page's one version (see tests/test_static_html.py).
  */
+import { announce, keepLabelled, trapFocus } from './a11y.js';
 import { apiJson } from './api.js';
 import { wireTokenChallenge } from './token-prompt.js';
 import { connect, onConnectionStatus } from './ws.js';
-import { initDashboard, setConnectionBadge } from './views/dashboard.js?v=panel-full-1';
-import { initArchive } from './views/archive.js?v=panel-full-1';
-import { initSettings } from './views/settings.js?v=panel-full-1';
-import { initDevicesCard } from './views/devices.js?v=panel-full-1';
-import { initOnboarding } from './views/onboarding.js?v=panel-full-1';
+import { initDashboard, setConnectionBadge } from './views/dashboard.js';
+import { initArchive } from './views/archive.js';
+import { initSettings } from './views/settings.js';
+import { initDevicesCard } from './views/devices.js';
+import { initOnboarding } from './views/onboarding.js';
 
 wireTokenChallenge();
 
@@ -26,13 +30,11 @@ function showView(name) {
   for (const [key, section] of Object.entries(sections)) {
     section.classList.toggle('hidden', key !== name);
   }
-  tabs.forEach((t) => {
-    const on = t.dataset.view === name;
-    t.classList.toggle('text-indigo-300', on);
-    t.classList.toggle('border-indigo-500', on);
-    t.classList.toggle('text-gray-400', !on);
-    t.setAttribute('aria-selected', String(on));
-  });
+  // The current view is marked with aria-current; css/app.css styles it.
+  for (const tab of tabs) {
+    if (tab.dataset.view === name) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
   if (name === 'archive') archiveRef?.refresh();
 }
 
@@ -56,6 +58,7 @@ async function boot() {
   } catch (e) {
     if (e?.status === 401) return;  // token challenge is up; the page reloads after it is saved
     $('identityLine').textContent = 'dashboard offline';
+    announce('Dashboard offline: the server did not answer.', { assertive: true });
     return;
   }
 
@@ -64,6 +67,7 @@ async function boot() {
     archiveRef = initArchive($('view-archive'));
     initSettings($('view-settings'), config);
     initDevicesCard($('view-settings'));
+    keepLabelled($('view-settings'));   // settings rows build bare <label>s
     onConnectionStatus(setConnectionBadge);
     connect();
     renderIdentity();
@@ -76,7 +80,25 @@ async function boot() {
 
   if (!config.values.ONBOARDED) {
     initOnboarding(config, { onComplete: () => window.location.reload() });
+    presentAsDialog($('onboarding-root'), 'Comack setup');
   }
+}
+
+/**
+ * The wizard renders a full-screen overlay into `root`. Present it as the
+ * modal it is: named dialog, focus kept inside, page behind it inert, labels
+ * tied to their inputs on every step. It ends with a page reload, so nothing
+ * is released.
+ */
+function presentAsDialog(root, label) {
+  const shell = root.firstElementChild;
+  if (!shell) return;
+  shell.setAttribute('role', 'dialog');
+  shell.setAttribute('aria-modal', 'true');
+  shell.setAttribute('aria-label', label);
+  shell.tabIndex = -1;
+  keepLabelled(shell);
+  trapFocus(shell);
 }
 
 boot();
