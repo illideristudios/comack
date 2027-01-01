@@ -71,6 +71,9 @@ SPECIFIC_VAR_PREFIXES = (
 GENERIC_VAR_PREFIXES = ("IMAGE_", "STORY_", "DEMO_", "COLOR_")
 COMACK_VAR_PREFIXES = SPECIFIC_VAR_PREFIXES + GENERIC_VAR_PREFIXES
 
+# The settings that name a stage's plugin (server/generation/composition.py SELECTORS).
+SELECTOR_FIELDS = ("STT_BACKEND", "MINER_BACKEND", "STORY_BACKEND", "IMAGE_BACKEND")
+
 
 class Settings(BaseSettings):
     """Comack server settings. Field names are the environment variable names."""
@@ -175,7 +178,8 @@ class Settings(BaseSettings):
     # ── Pipeline stages (plugins) & demo mode ─────────────────────────────
     DEMO_MODE: bool = Field(
         False, description="Run the whole pipeline on canned, offline stand-ins (no LLM, GPU or network): "
-        "every stage selector left on 'auto' resolves to its demo plugin. Requires restart.")
+        "every stage selector left on 'auto' resolves to its demo plugin. Applies at once; only the "
+        "seeding of a fresh install with the canned demo transcript happens at startup, so that needs a restart.")
     STT_BACKEND: str = Field(
         "auto", description="Speech-to-text plugin. 'auto' = Whisper when it loads "
         "(the demo plugin with DEMO_MODE=true).")
@@ -223,6 +227,13 @@ class Settings(BaseSettings):
         if isinstance(value, list):
             return [p.strip().lower() for p in value if str(p).strip()]
         return value
+
+    @field_validator(*SELECTOR_FIELDS, mode="before")
+    @classmethod
+    def _normalise_selector(cls, value):
+        """Plugin names as they are resolved: trimmed, lowercased, empty = 'auto'. A
+        hand-edited IMAGE_BACKEND=Stub then reads back as the choice it selects."""
+        return (value.strip().lower() or "auto") if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _bounds_are_ordered(self):
@@ -338,17 +349,20 @@ def warn_on_unknown_env(env: dict[str, str] | None = None) -> list[str]:
     and path overrides written in the env file, where they have no effect.
     Returns the unknown names (testable; called from main's lifespan)."""
     unknown = find_unknown_env_vars(env)
+    only_in_file: set[str] = set()
     if env is None:
         _warn_on_path_vars_in_env_file()
+        only_in_file = set(_env_file_vars()) - set(os.environ)
         env = candidate_env()
     for name in sorted(FIXED_VARS & set(env)):
         logger.info("%s is fixed in code (800x480 panel); not env-overridable — ignoring.", name)
     for name in unknown:
         suggestion = suggest_alternative(name)
         hint = f" Did you mean {suggestion}?" if suggestion else ""
+        where = f"the env file ({ENV_FILE})" if name in only_in_file else "the environment"
         logger.warning(
-            "Unknown setting %s in the environment: not a recognized Comack "
-            "setting (see .env.example).%s", name, hint)
+            "Unknown setting %s in %s: not a recognized Comack "
+            "setting (see .env.example).%s", name, where, hint)
     return unknown
 
 
