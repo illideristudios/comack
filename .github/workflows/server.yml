@@ -40,6 +40,8 @@ jobs:
           path: coverage.xml
           if-no-files-found: ignore
       - name: JavaScript tests
-        # A no-op until the repository has a tests/js/ directory.
+        # A no-op until the repository has a tests/js/ directory. A quoted glob,
+        # not the bare directory: Node 22 takes positional arguments as glob
+        # patterns and would try to execute the directory itself.
         if: hashFiles('tests/js/**') != ''
-        run: node --test tests/js/
+        run: node --test "tests/js/**/*.test.{js,mjs,cjs}"

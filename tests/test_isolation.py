@@ -57,7 +57,7 @@ def test_settings_are_defaults_not_developer_env():
         assert getattr(settings, name) == field.get_default(call_default_factory=True), name
 
 
-def test_a_settings_change_in_one_test_is_made(monkeypatch):
+def test_a_settings_change_in_one_test_is_made():
     from server.config import settings
 
     settings.LLM_URL = "http://leaked.example:8080"
