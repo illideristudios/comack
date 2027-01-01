@@ -309,14 +309,13 @@ mod tests {
         let pixels: Vec<u8> = (0..COLOR_FRAME_BYTES).map(|i| (i % 249) as u8).collect();
         let parts: Vec<Vec<u8>> = (0..4)
             .map(|part| {
-                let mut r =
-                    std::format!("HTTP/1.1 200 OK\r\ncontent-type: x\r\n\r\n").into_bytes();
+                let mut r = b"HTTP/1.1 200 OK\r\ncontent-type: x\r\n\r\n".to_vec();
                 let start = part * (COLOR_FRAME_BYTES / 4);
                 r.extend_from_slice(&pixels[start..start + COLOR_FRAME_BYTES / 4]);
                 r
             })
             .collect();
-        let c = ScriptedConnector::replying(&parts.iter().map(|p| p.as_slice()).collect::<Vec<_>>());
+        let c = ScriptedConnector::replying(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
         let mut image: Box<ColorFrame> = std::vec![0u8; COLOR_FRAME_BYTES]
             .into_boxed_slice()
             .try_into()
@@ -327,8 +326,12 @@ mod tests {
         assert_eq!(image.as_slice(), pixels.as_slice());
         let sent = c.sent();
         // Four GETs: /color.bin/0 … /color.bin/3
-        assert!(sent.windows(b"/color.bin/0".len()).any(|w| w == b"/color.bin/0"));
-        assert!(sent.windows(b"/color.bin/3".len()).any(|w| w == b"/color.bin/3"));
+        assert!(sent
+            .windows(b"/color.bin/0".len())
+            .any(|w| w == b"/color.bin/0"));
+        assert!(sent
+            .windows(b"/color.bin/3".len())
+            .any(|w| w == b"/color.bin/3"));
     }
 
     #[test]
