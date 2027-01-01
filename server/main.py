@@ -33,6 +33,8 @@ from server.auth import authorized
 from server.config import settings, warn_on_unknown_env, COMICS_DIR, STATIC_DIR
 from server.config_api import router as config_router
 from server.config_test import router as config_test_router
+from server.events import EventHub
+from server.tasks import spawn
 from server.storage import DEFAULT_DEVICE_ID, db
 from server.pipelines import pipelines
 from server.privacy.thematic_miner import mine_sentences
@@ -45,20 +47,14 @@ from server.render.comic_compositor import comic_compositor
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("comack.main")
 
-# Active WebSocket connections
-event_subscribers: Set[WebSocket] = set()
+# Active /ws/events connections: the hub owns delivery, the set is its membership.
+event_hub = EventHub()
+event_subscribers: Set[WebSocket] = event_hub.subscribers
 
 
 def broadcast_event(event_data: Dict[str, Any]):
     """Broadcast an event to all connected web UI and hardware clients."""
-    message = json.dumps(event_data)
-    dead_sockets = set()
-    for ws in list(event_subscribers):
-        try:
-            asyncio.create_task(ws.send_text(message))
-        except Exception:
-            dead_sockets.add(ws)
-    event_subscribers.difference_update(dead_sockets)
+    event_hub.publish(event_data)
 
 
 async def mine_and_store(scrambled: str, timestamp: float, duration: float, device_id: str):
@@ -185,7 +181,7 @@ def handle_secret_trigger(device_id: str, phrase: str):
         "phrase": phrase,
         "message": f"Secret phrase '{phrase}' recognized! Generating new comic frame immediately."
     })
-    asyncio.create_task(_trigger_cycle_and_dispatch(device_id))
+    spawn(_trigger_cycle_and_dispatch(device_id), name=f"trigger-cycle:{device_id}")
 
 
 # The pipeline registry's two side effects live here: sneaky releases broadcast
@@ -289,12 +285,12 @@ async def lifespan(app: FastAPI):
     # so the API serves while it renders. The default device until identity-aware delivery lands.
     if not db.get_current_displayed_comic(DEFAULT_DEVICE_ID) and not db.get_stealth_hold_comic(DEFAULT_DEVICE_ID):
         logger.info("No existing comic found. Generating initial comic Issue #001...")
-        asyncio.create_task(_trigger_cycle_and_dispatch())
+        spawn(_trigger_cycle_and_dispatch(), name="initial-comic")
 
     cycle_task = asyncio.create_task(periodic_comic_scheduler())
     transcribe_task = asyncio.create_task(periodic_transcription())
     expiry_task = asyncio.create_task(periodic_prompt_log_expiry())
-    asyncio.create_task(asyncio.to_thread(pools))  # build scrambler word pools off the event loop
+    spawn(asyncio.to_thread(pools), name="scrambler-pools")  # build scrambler word pools off the event loop
     
     yield
     
@@ -410,7 +406,7 @@ async def ws_events(websocket: WebSocket):
         await websocket.close(code=4401)
         return
     await websocket.accept()
-    event_subscribers.add(websocket)
+    event_hub.subscribe(websocket)
     device_registry.connect(
         websocket,
         display_name(websocket.query_params.get("name"), EVENT_SUBSCRIBER),
@@ -438,13 +434,13 @@ async def ws_events(websocket: WebSocket):
                     "sneaky_status": pipelines.for_device(DEFAULT_DEVICE_ID).dispatcher.get_status()
                 }))
     except WebSocketDisconnect:
-        event_subscribers.discard(websocket)
+        pass
     except Exception:
-        event_subscribers.discard(websocket)
+        pass
     finally:
         # The snapshot send is inside the try so a failed first push still
-        # reaps the registry entry (event_subscribers has the same gap, kept
-        # as-is — this endpoint only guarantees its own bookkeeping).
+        # reaps both the hub subscription and the registry entry.
+        event_hub.unsubscribe(websocket)
         device_registry.disconnect(websocket)
 
 
@@ -565,7 +561,7 @@ async def trigger_secret_phrase(request: Request, payload: dict = None):
         "phrase": phrase,
         "message": f"Secret trigger '{phrase}' activated. Generating immediate comic frame!"
     })
-    asyncio.create_task(_trigger_cycle_and_dispatch(device["id"]))
+    spawn(_trigger_cycle_and_dispatch(device["id"]), name=f"trigger-cycle:{device['id']}")
     return {"status": "ok", "message": f"Trigger '{phrase}' activated. Frame generation started."}
 
 
@@ -658,17 +654,28 @@ async def get_issue_original(issue_number: int, original: str):
 @app.get("/api/comics/{issue_number}/bin")
 async def get_issue_bin(issue_number: int):
     path = COMICS_DIR / f"issue_{issue_number:04d}.bin"
-    if not path.exists():
+    try:
+        data = await asyncio.to_thread(_read_bin, path)
+    except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"Issue #{issue_number} BIN not found")
-    with open(path, "rb") as f:
-        data = f.read()
     return Response(content=data, media_type="application/octet-stream")
+
+
+COLOR_BIN_PART_BYTES = 48_000  # one quarter of the 192,000-byte Spectra 6 image
+
+
+def _read_bin(path: Path, offset: int = 0, size: int = -1) -> bytes:
+    """`size` bytes of `path` from `offset` (all of it by default). Blocking:
+    handlers call it through asyncio.to_thread so audio keeps flowing."""
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return f.read(size)
 
 
 async def _color_bin_path(issue_number: int) -> Path:
     """Spectra 6 image path (192,000 bytes); built on first request when missing."""
     path = COMICS_DIR / f"issue_{issue_number:04d}_color.bin"
-    if not path.exists():
+    if not await asyncio.to_thread(path.exists):
         try:
             path = await asyncio.to_thread(comic_compositor.write_color_bin, issue_number)
         except FileNotFoundError:
@@ -680,7 +687,8 @@ async def _color_bin_path(issue_number: int) -> Path:
 async def get_issue_color_bin(issue_number: int):
     """Full Spectra 6 image for the E1002 (4 bits per pixel, 192,000 bytes)."""
     path = await _color_bin_path(issue_number)
-    return Response(content=path.read_bytes(), media_type="application/octet-stream")
+    data = await asyncio.to_thread(_read_bin, path)
+    return Response(content=data, media_type="application/octet-stream")
 
 
 @app.get("/api/comics/{issue_number}/color.bin/{part}")
@@ -692,9 +700,9 @@ async def get_issue_color_bin_part(issue_number: int, part: int):
     """
     if part < 0 or part > 3:
         raise HTTPException(status_code=404, detail=f"color.bin part {part} out of range")
-    data = (await _color_bin_path(issue_number)).read_bytes()
-    start = part * 48_000
-    return Response(content=data[start:start + 48_000], media_type="application/octet-stream")
+    path = await _color_bin_path(issue_number)
+    data = await asyncio.to_thread(_read_bin, path, part * COLOR_BIN_PART_BYTES, COLOR_BIN_PART_BYTES)
+    return Response(content=data, media_type="application/octet-stream")
 
 
 @app.get("/api/transcripts/recent")
@@ -747,7 +755,7 @@ async def regenerate_issue(issue_number: int, reuse_panels: bool = True):
             except Exception as e:
                 logger.error(f"Regenerating issue #{issue_number} failed: {e}")
 
-    asyncio.create_task(rerender())
+    spawn(rerender(), name=f"regenerate:{issue_number}")
     return {
         "status": "regenerating",
         "issue_number": issue_number,

@@ -39,14 +39,16 @@ class TestSneakyDispatcher(unittest.TestCase):
     def test_mid_speech_release_only_when_the_silence_gate_is_off(self):
         for gate, expected in ((0, 1), (50, 0)):
             dispatched = []
-            dispatcher = SneakyDispatcher(vad=AudioVAD(), device_id="living-room", on_dispatch=dispatched.append)
+            dispatcher = SneakyDispatcher(vad=AudioVAD(), device_id="living-room", on_dispatch=dispatched.append,
+                                          sleep=lambda _delay: asyncio.sleep(0))
             dispatcher.vad.is_speaking = True
 
             async def run():
                 dispatcher.queue_comic({"id": 1, "issue_number": 42, "title": "Gate"})
                 dispatcher._running = True
                 task = asyncio.create_task(dispatcher._monitor_loop())
-                await asyncio.sleep(1.2)
+                for _ in range(10):  # the injected sleep yields instead of waiting
+                    await asyncio.sleep(0)
                 dispatcher.stop()
                 task.cancel()
 
