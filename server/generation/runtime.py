@@ -25,15 +25,25 @@ def _environment() -> Mapping[str, str]:
     return config.candidate_env()
 
 
-def stages() -> Stages | IsolatedStages:
-    """The configured stages, built from server.config.settings on first use. A stage that
-    cannot be built raises where it is used, not here: see `problems()`."""
+def current() -> Stages | IsolatedStages:
+    """The configured stages as far as they are built: never waits for a plugin factory, so
+    the event loop may call it."""
     global _stages
     with _lock:
         if _stages is None:
             from server.config import settings
             _stages = build_stages(settings, _environment())
         return _stages
+
+
+def stages() -> Stages | IsolatedStages:
+    """The configured stages, built from server.config.settings on first use. A stage that
+    cannot be built raises where it is used, not here: see `problems()`. Blocking while a
+    plugin factory runs: call it from a worker thread, or use `current()`."""
+    now = current()
+    if isinstance(now, IsolatedStages):  # outside the lock: a factory may be slow
+        now.build()
+    return now
 
 
 def configure(stages: Stages) -> None:

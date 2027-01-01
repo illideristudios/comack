@@ -70,7 +70,11 @@ def build_stages(settings: Any, env: Mapping[str, str] | None = None) -> Stages:
 class IsolatedStages:
     """The same attributes as `Stages`, each stage built on its own. One that cannot be built
     (a mistyped selector, a plugin factory that raises) leaves the others working: its error
-    is kept for `errors()` and raised only where that stage is used, which tries it again."""
+    is kept for `errors()` and raised only where that stage is used, which tries it again.
+
+    Nothing is built until `build()` or the first use of a stage, and each stage has its own
+    lock, so a slow factory holds up only those who want that stage. `names`, `errors()`,
+    `peek()`, `settled` and `build_in_background()` never wait."""
 
     def __init__(self, settings: Any, env: Mapping[str, str] | None = None):
         self._settings = settings
@@ -79,8 +83,33 @@ class IsolatedStages:
         self._built: dict[str, Any] = {}
         self._errors: dict[str, Exception] = {}
         self._locks = {stage: threading.Lock() for stage in SELECTORS}  # one slow build blocks one stage
+        self._begun = False
+
+    def build(self) -> None:
+        """Try every stage not tried yet; returns when all have been. Blocking."""
+        self._begun = True
         for stage in SELECTORS:
-            self._try(stage)
+            with self._locks[stage]:
+                if not self._tried(stage):
+                    self._try(stage)
+
+    def build_in_background(self) -> None:
+        """Start `build()` in a thread of its own, unless it was started before."""
+        if not self._begun:
+            self._begun = True
+            threading.Thread(target=self.build, name="build-stages", daemon=True).start()
+
+    def _tried(self, stage: str) -> bool:
+        return stage in self._built or stage in self._errors
+
+    @property
+    def settled(self) -> bool:
+        """Whether every stage has been built or has failed."""
+        return all(self._tried(stage) for stage in SELECTORS)
+
+    def peek(self, stage: str) -> Any:
+        """The stage's plugin if it is built, else None."""
+        return self._built.get(stage)
 
     def _try(self, stage: str) -> None:
         name = self.names[stage]

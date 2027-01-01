@@ -42,6 +42,10 @@ All notable changes to Comack are recorded here. The format follows
 - Settings: `VAD_ENERGY_THRESHOLD`, `VAD_SPEECH_PAD_SECONDS`,
   `MAX_BUFFERED_SPEECH_SECONDS` (a cap on speech held in memory) and
   `COLOR_BIN` (`eager` or `lazy` building of the colour e-paper binary).
+- `MINER_LLM_API_KEY`, the bearer token for a `MINER_LLM_URL` on a server of
+  its own.
+- A `STAGES_CHECKED` event once the server knows whether speech is being
+  transcribed or made up, and `panel_art` on the comics in `GET /api/arcs`.
 - A startup warning when speech is not being transcribed: with
   `STT_BACKEND=auto` and no Whisper model, the server says at boot that it is
   substituting canned phrases.
@@ -69,6 +73,14 @@ All notable changes to Comack are recorded here. The format follows
 
 ### Changed
 
+- **Behaviour change: `LLM_API_KEY` is no longer sent to a separate miner
+  server.** When `MINER_LLM_URL` has another scheme, host or port than
+  `LLM_URL`, the miner sends `MINER_LLM_API_KEY`, or no `Authorization` header
+  when that is empty. If your miner server needs the story key, set it as
+  `MINER_LLM_API_KEY` too.
+- After a failed comic the scheduler waits before it tries that device again:
+  one minute, doubling up to an hour, until a comic succeeds or a setting
+  changes. A trigger or a manual generate is not held back.
 - The systemd unit, the Docker image and `run_server.sh` start
   `python -m server`, so `HOST` and `PORT` in `.env` decide the bind address
   everywhere. `run_server.sh` reloads on code changes only with `--dev`, and
@@ -101,7 +113,8 @@ All notable changes to Comack are recorded here. The format follows
   asks before copying, and has `--dry-run` and `--yes`.
 - The shipped presets set `STT_BACKEND=whisper`, and `presets/local-gpu.env`
   sets `WHISPER_DEVICE=cpu`. `WHISPER_DEVICE=auto` now uses the GPU when
-  CTranslate2 reports one and falls back to the CPU when that load fails.
+  CTranslate2 reports one and falls back to the CPU when the model fails to
+  load or to transcribe there, without losing the audio that showed it.
 - `scripts/setup.sh` and `scripts/demo.sh` work with a venv made by `uv venv`
   (they install with `uv pip` when the venv has no pip). `demo.sh` prints the
   URL the server will bind, following `HOST` and `PORT`.
@@ -122,6 +135,14 @@ All notable changes to Comack are recorded here. The format follows
   step.
 - Connection probes reported their own bugs as an unreachable endpoint, and
   could echo a saved API key in their answer.
+- `token=` and `device_token=` values were written to the server log with each
+  request URL, and the password of a `user:pass@host` endpoint URL to the log,
+  the prompt log and the connection test's answer.
+- A comic's script was written, and paid for, before finding out that the
+  image stage could not draw it, and a page with all its panels saved could
+  not be rebuilt without a working image stage.
+- A plugin that is slow to start no longer holds up the audio, the dashboard
+  and `/api/status` while it is being built.
 - Dead dashboard sockets were never dropped from the event feed.
 - A `SNEAKY_SILENCE_SECONDS` lowered on a running server was not noticed
   until the old wait ran out.
