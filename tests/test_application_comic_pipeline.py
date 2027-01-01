@@ -134,9 +134,9 @@ def test_lines_wanted_next_is_stored_under_device_key():
     assert rig.state.values == {"lines_wanted:studio": "5"}
 
 
-@pytest.mark.parametrize("requested, stored", [(99, "30"), (0, "1"), ("nonsense", "8"), (None, "8")])
+@pytest.mark.parametrize("requested, stored", [(99, "30"), (0, "1"), ("nonsense", "6"), (None, "6")])
 def test_lines_wanted_next_is_clamped_or_defaulted(requested, stored):
-    rig = Rig(script={**SCRIPT, "lines_wanted_next": requested})
+    rig = Rig(script={**SCRIPT, "lines_wanted_next": requested}, default_lines_wanted=6)
 
     rig.generate("studio")
 

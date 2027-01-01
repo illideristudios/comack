@@ -180,7 +180,7 @@ class FakeStoryWriter:
 
 
 class FakeImageGenerator:
-    """ImageGenerator: a flat grey image of the requested size (None when `fail`). Counts releases."""
+    """ImageGenerator: a flat grey RGB image of the requested size (None when `fail`). Counts releases."""
 
     def __init__(self, fail: bool = False):
         self.fail = fail
@@ -193,7 +193,7 @@ class FakeImageGenerator:
             return None
         from PIL import Image
 
-        return Image.new("L", tuple(request.size), 128)
+        return Image.new("RGB", tuple(request.size), (128, 128, 128))
 
     def release(self) -> None:
         self.released += 1

@@ -8,10 +8,7 @@ object or a concrete store.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Sequence
-
-if TYPE_CHECKING:  # stage types are a sibling package: never imported at runtime
-    from server.generation.ports import ImageGenerator, NoteMiner, SpeechToText, StoryWriter
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 Event = dict[str, Any]
 EventSink = Callable[[Event], None]
