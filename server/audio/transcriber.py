@@ -24,6 +24,16 @@ _model_failed = False
 _model_lock = threading.Lock()  # trigger checks and batches load it from different threads
 
 
+# WHISPER_DEVICE -> the (device, compute_type) CTranslate2 is asked for.
+_WHISPER_DEVICES = {"auto": ("auto", "default"), "cuda": ("cuda", "float16"), "cpu": ("cpu", "int8")}
+
+
+def resolve_whisper_device(setting: str) -> Tuple[str, str]:
+    """(device, compute_type) for a WHISPER_DEVICE setting. "auto" is passed through, so
+    CTranslate2 picks the GPU when there is one; anything unrecognised means CPU."""
+    return _WHISPER_DEVICES.get(str(setting).strip().lower(), _WHISPER_DEVICES["cpu"])
+
+
 def _get_whisper_model():
     global _whisper_model, _model_failed
     with _model_lock:
@@ -31,9 +41,9 @@ def _get_whisper_model():
             return _whisper_model
         try:
             from faster_whisper import WhisperModel
-            logger.info(f"Loading faster-whisper model: {settings.WHISPER_MODEL_SIZE} on {settings.WHISPER_DEVICE}")
-            device = "cuda" if settings.WHISPER_DEVICE == "cuda" else "cpu"
-            compute_type = "float16" if device == "cuda" else "int8"
+            device, compute_type = resolve_whisper_device(settings.WHISPER_DEVICE)
+            logger.info(f"Loading faster-whisper model: {settings.WHISPER_MODEL_SIZE} with "
+                        f"WHISPER_DEVICE={settings.WHISPER_DEVICE} (device={device}, compute_type={compute_type})")
             # 2 workers: a trigger check never waits behind a multi-minute batch.
             _whisper_model = WhisperModel(settings.WHISPER_MODEL_SIZE, device=device,
                                           compute_type=compute_type, num_workers=2)
@@ -101,7 +111,8 @@ class TriggerListener:
         if self._fresh < self._every_bytes or self._busy:
             return
         heard, self._fresh, self._heard_speech = self._heard_speech, 0, False
-        if heard and time.time() >= self._quiet_until:
+        # No phrases to listen for: the window keeps rolling, but nothing is decoded.
+        if heard and settings.SECRET_PHRASES and time.time() >= self._quiet_until:
             self._busy = True
             loop = asyncio.get_running_loop()
             loop.run_in_executor(None, self._check, bytes(self._window), loop)

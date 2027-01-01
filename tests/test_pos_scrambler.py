@@ -1,3 +1,4 @@
+import random
 import unittest
 from server.privacy import pos_scrambler as ps
 from server.privacy.pos_scrambler import scramble_text, _replacement
@@ -26,7 +27,7 @@ class TestPOSScrambler(unittest.TestCase):
 
     def test_rate_one_swaps_every_eligible_word_and_keeps_structure(self):
         text = "Upon learning that Marita wants to use it for her radio, the gravity marinated."
-        out = scramble_text(text, scramble_rate=1.0)
+        out = scramble_text(text, scramble_rate=1.0, rng=random.Random(0))
         self.assertNotEqual(out, text)
         self.assertEqual(out.count(","), 1)
         self.assertTrue(out.endswith("."))
@@ -35,13 +36,14 @@ class TestPOSScrambler(unittest.TestCase):
 
     def test_rate_ten_percent_of_words(self):
         text = " ".join(["The lawyer carefully reviewed the contract."] * 20)  # 120 words
-        changed = [sum(a != b for a, b in zip(text.split(), scramble_text(text, 0.10).split())) for _ in range(20)]
+        changed = [sum(a != b for a, b in zip(text.split(), scramble_text(text, 0.10, rng=random.Random(seed)).split()))
+                   for seed in range(20)]
         self.assertTrue(all(11 <= c <= 13 for c in changed), changed)
 
     def test_numbers_of_three_plus_digits_get_every_digit_swapped(self):
         text = "Call 555-867-5309 at 1,234 Elm, 3.14 or 42 at 10:30."
-        for _ in range(20):
-            out = scramble_text(text, scramble_rate=0.0)   # digits swap even at rate 0
+        for seed in range(20):
+            out = scramble_text(text, scramble_rate=0.0, rng=random.Random(seed))   # digits swap even at rate 0
             self.assertEqual(len(out), len(text))
             nums = [(a, b) for a, b in zip(text[:text.index(" or")], out) if a.isdigit()]
             self.assertTrue(all(b.isdigit() and a != b for a, b in nums), out)
