@@ -403,6 +403,7 @@ fn wait_for_registration(
 /// Resolve the configured server and prove it accepts connections, with
 /// the unreachable screen naming the retry loop. The setup gesture stays
 /// live: a hold restarts the device into provisioning.
+#[allow(clippy::too_many_arguments)] // one argument per wired port
 fn wait_for_server<C, R>(
     locator: &ServerLocator<'_, R>,
     connector: C,
