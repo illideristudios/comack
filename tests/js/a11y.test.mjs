@@ -242,6 +242,16 @@ test('urgent messages go to a separate assertive region', () => {
   assert.equal(polite.textContent, 'Saved');
 });
 
+test('a live region stays audible while a dialog is open', () => {
+  const { doc, dialog } = dialogPage();
+  const { announce } = createAnnouncer(doc);
+  announce('Saved');
+  const region = doc.body.children.at(-1);
+  const release = trapFocus(dialog, { doc });
+  assert.equal(region.inert, false, 'inert content is hidden from screen readers');
+  release();
+});
+
 // ── associateLabels ────────────────────────────────────────────────────────
 
 test('a label followed by its control gets for/id (flat wizard layout)', () => {

@@ -42,9 +42,6 @@
 
   /* status */
   --hold: #d4a017;
-  --hold-text: #fcd34d;
-  --danger-text: #fca5a5;
-  --ok-text: #6ee7b7;
 
   --focus: #7dd3c0;
   --touch: 44px;
@@ -128,6 +125,12 @@
 .mono {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
+}
+/* ...but short pills and button labels keep their words whole. */
+button.mono,
+.mono[class~="rounded"],
+.mono[class~="rounded-full"] {
+  overflow-wrap: normal;
 }
 
 /* ── 3. shared components ────────────────────────────────────────────── */

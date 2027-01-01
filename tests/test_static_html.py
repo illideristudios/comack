@@ -54,9 +54,15 @@ def load(name: str) -> Page:
 
 
 def local_asset_urls(page: Page) -> list[str]:
+    """Every script/link URL this server answers: anything that is not on
+    another host or inline. Relative forms count, so they cannot dodge the tag."""
     urls = [e["attrs"].get("src") for e in page.all("script")]
     urls += [e["attrs"].get("href") for e in page.all("link")]
-    return [u for u in urls if u and u.startswith("/static/")]
+    return [u for u in urls if u and not re.match(r"(https?:)?//|data:", u)]
+
+
+def untagged(urls: list[str]) -> list[str]:
+    return [u for u in urls if not re.fullmatch(r"/static/.+\?v=[\w.-]+", u)]
 
 
 def import_map(page: Page) -> dict:
@@ -80,8 +86,21 @@ def module_urls() -> set[str]:
 def test_every_local_asset_reference_carries_a_version_tag(name):
     urls = local_asset_urls(load(name))
     assert urls, "expected local script/link references"
-    untagged = [u for u in urls if not re.search(r"\?v=[\w.-]+$", u)]
-    assert not untagged, f"{name}: add ?v=<version> to {untagged}"
+    assert not untagged(urls), f"{name}: write these as /static/...?v=<version>: {untagged(urls)}"
+
+
+def test_relative_local_references_are_not_overlooked():
+    """`src="static/js/x.js"` resolves to the same file as `/static/js/x.js`
+    and would be served untagged; the check must see it as local."""
+    page = Page('''<link rel="icon" href="data:,">
+        <script src="https://cdn.example/lib.js"></script>
+        <link rel="stylesheet" href="//fonts.example/css">
+        <link rel="stylesheet" href="/static/css/app.css?v=t1">
+        <script type="module" src="static/js/views/reader.js"></script>
+        <script type="module" src="./js/main.js?v=t1"></script>''')
+    assert local_asset_urls(page) == [
+        "static/js/views/reader.js", "./js/main.js?v=t1", "/static/css/app.css?v=t1"]
+    assert untagged(local_asset_urls(page)) == ["static/js/views/reader.js", "./js/main.js?v=t1"]
 
 
 @pytest.mark.parametrize("name", PAGES)
@@ -142,6 +161,18 @@ def test_stylesheet_honours_reduced_motion_and_shows_focus():
     assert ":focus-visible" in sheet
 
 
+def test_pills_and_button_labels_do_not_break_mid_word():
+    """`.mono` wraps anywhere so a long id cannot widen a phone screen. Short
+    pills and button labels must opt out, or a narrow row renders a device
+    badge as "Defaul" / "t"."""
+    sheet = css()
+    assert re.search(r"\.mono\s*\{[^}]*overflow-wrap:\s*anywhere", sheet)
+    opt_out = re.search(r"([^{}]*)\{[^}]*overflow-wrap:\s*normal[^}]*\}", sheet)
+    assert opt_out, "no rule restores overflow-wrap: normal"
+    selectors = opt_out.group(1)
+    assert "button.mono" in selectors and '.mono[class~="rounded"]' in selectors
+
+
 @pytest.mark.parametrize("name", PAGES)
 def test_pages_do_not_redeclare_colour_tokens(name):
     """The two pages used to carry two palettes; app.css is the only source."""
@@ -166,7 +197,6 @@ def contrast(a: str, b: str) -> float:
     ("--mist", "--ink-3"), ("--accent-soft", "--ink-2"),
     ("--on-accent", "--accent-strong"), ("--on-accent", "--accent-hover"),
     ("--on-paper-muted", "--paper"), ("--ink", "--paper"),
-    ("--danger-text", "--ink-2"), ("--ok-text", "--ink-2"), ("--hold-text", "--ink-2"),
 ])
 def test_text_tokens_meet_wcag_aa_contrast(text, surface):
     palette = tokens()

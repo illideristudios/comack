@@ -38,9 +38,13 @@ export function wrapTarget(container, items, current, backwards) {
   return null;
 }
 
-/** Makes every body-level sibling of the dialog inert; returns the undo. */
+/**
+ * Makes every body-level sibling of the dialog inert; returns the undo. Live
+ * regions are left alone: inert content is not announced.
+ */
 function silenceBackground(container, doc) {
-  const silenced = [...doc.body.children].filter((node) => !node.contains(container) && !node.inert);
+  const silenced = [...doc.body.children].filter((node) => (
+    !node.contains(container) && !node.inert && !node.hasAttribute('aria-live')));
   for (const node of silenced) node.inert = true;
   return () => { for (const node of silenced) node.inert = false; };
 }
