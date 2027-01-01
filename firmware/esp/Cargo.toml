@@ -29,12 +29,16 @@ e1002 = []
 anyhow = "1"
 comack-core = { path = "../crates/comack-core" }
 embedded-hal = "1.0"
-esp-idf-svc = "0.53"
+# Pulls esp-idf-sys 0.39.1 and esp-idf-hal 0.48.1. Do not go back to
+# esp-idf-sys 0.38: on ESP-IDF v5.5 it generates bindings with the clang espup
+# installs, and with the current one that no longer compiles (see
+# "Troubleshooting the build" in ../README.md).
+esp-idf-svc = "0.54.3"
 heapless = "0.9"
 log = "0.4"
 
 [build-dependencies]
-embuild = "0.33"
+embuild = "0.33.8"
 
 # Build the vendored C components (MicroLink Tailscale client, its WireGuard
 # and cJSON dependencies) into ESP-IDF and generate Rust bindings for
