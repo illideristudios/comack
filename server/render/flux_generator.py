@@ -278,9 +278,7 @@ class FluxGenerator:
 
         import httpx
 
-        headers = {}
-        if settings.FLUX_API_KEY:
-            headers["Authorization"] = f"Bearer {settings.FLUX_API_KEY}"
+        headers = llm.bearer_headers(settings.FLUX_API_KEY)
         model = settings.FLUX_API_MODEL
         payload: dict = {
             "prompt": prompt,
@@ -318,7 +316,8 @@ class FluxGenerator:
             return img.convert("RGB")
         except Exception as e:
             if "HTTP " not in str(e):  # already logged with body above
-                logger.warning(f"Remote image API error ({settings.FLUX_API_URL}): {e}")
+                logger.warning("Remote image API error (%s): %s", settings.FLUX_API_URL,
+                               llm.redacted(str(e), settings.FLUX_API_KEY))
             raise
 
 

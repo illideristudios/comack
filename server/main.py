@@ -252,22 +252,28 @@ def stt_will_fabricate(stt: Any) -> bool:
     return bool(getattr(stt, "fabricating", False))
 
 
-# The startup probe's answer, and the stage it was asked of: /api/status reads this
+# The latest probe's answer, and the stage it was asked of: /api/status reads this
 # instead of probing (a probe may load the speech model).
 _stt_probe: tuple[Any, bool] | None = None
+_stt_checks = 0  # checks started: the last one started is the one whose answer is kept
 
 
 def stt_fabricating(stt: Any) -> bool:
-    """Cheap: the stage's own flag, or what the startup probe of this same stage found."""
+    """Cheap: the stage's own flag, or what the last probe of this same stage found."""
     if getattr(stt, "fabricating", False):
         return True
     return _stt_probe is not None and _stt_probe[0] is stt and _stt_probe[1]
 
 
 async def _check_stt(stt: Any) -> None:
-    """Say so, loudly, when canned phrases stand in for Whisper."""
-    global _stt_probe
+    """Say so, loudly, when canned phrases stand in for Whisper. The probe may load the
+    Whisper model, so it runs in a worker thread."""
+    global _stt_probe, _stt_checks
+    _stt_checks += 1
+    mine = _stt_checks
     fabricates = await asyncio.to_thread(stt_will_fabricate, stt)
+    if mine != _stt_checks:  # the stages changed again meanwhile: that check answers
+        return
     _stt_probe = (stt, fabricates)
     if fabricates:
         logger.warning(
@@ -275,6 +281,32 @@ async def _check_stt(stt: Any) -> None:
             "stage is substituting canned phrases for what was said, and comics will be drawn from those. "
             "Set STT_BACKEND=whisper to hear nothing rather than invent speech (and install the "
             "local-inference extra), or DEMO_MODE=true if canned input is what you want.")
+
+
+def _usable_stt() -> Any:
+    """The speech-to-text stage, or None when it cannot be built. May build the stages."""
+    try:
+        return runtime.stages().stt
+    except Exception:
+        return None
+
+
+def _report_stage_problems() -> None:
+    """One error per stage that cannot run, naming the setting to change. Never raises:
+    the server has to stay up for /api/config to repair it."""
+    for stage, problem in runtime.problems().items():
+        logger.error(
+            "The %s stage cannot run: %s Change it in the dashboard's Settings (PATCH /api/config) "
+            "or in the env file; everything else keeps working meanwhile.", stage, problem)
+
+
+async def _check_stages() -> None:
+    """After a hot stage change: report what cannot run and probe the new speech-to-text
+    stage. Building the stages happens in a worker thread (a plugin factory may be slow)."""
+    stt = await asyncio.to_thread(_usable_stt)
+    _report_stage_problems()
+    if stt is not None:
+        await _check_stt(stt)
 
 
 def _has_story_content(device_id: str) -> bool:
@@ -305,12 +337,25 @@ async def _first_comic(device_id: str = DEFAULT_DEVICE_ID, pools_ready: asyncio.
 
 
 def _announce_stages() -> None:
-    """Build the selected stages (a mistyped *_BACKEND fails here, at boot) and name them."""
+    """Build the selected stages and name them. A mistyped *_BACKEND is an error in the log,
+    not a failed boot: the dashboard has to come up for it to be repaired there."""
     stages = runtime.stages()
     names = ", ".join(f"{stage}={name}" for stage, name in stages.names.items())
     mode = " (DEMO_MODE: no LLM, GPU or network needed)" if composition.demo_mode(settings) else ""
     logger.info(f"Generation stages: {names}{mode}")
-    spawn(_check_stt(stages.stt), name="stt-check")
+    _report_stage_problems()
+    stt = _usable_stt()
+    if stt is not None:
+        spawn(_check_stt(stt), name="stt-check")
+
+
+def _recheck_stages_on_reset(loop: asyncio.AbstractEventLoop) -> Any:
+    """From now on a runtime.reset() (a hot selector or DEMO_MODE change) re-runs the stage
+    checks on `loop`, whichever thread reset. Returns the function that stops it."""
+    def recheck() -> None:
+        spawn(_check_stages(), name="stage-check")
+
+    return runtime.on_reset(lambda: loop.call_soon_threadsafe(recheck))
 
 
 @asynccontextmanager
@@ -318,6 +363,7 @@ async def lifespan(app: FastAPI):
     # 0. Surface config drift before anything reads a setting
     warn_on_unknown_env()
     _announce_stages()
+    stop_stage_rechecks = _recheck_stages_on_reset(asyncio.get_running_loop())
 
     # Open-by-default appliance: loud so strangers cloning for OSS don't miss it.
     if not settings.WEB_TOKEN and settings.HOST in ("0.0.0.0", "::"):
@@ -347,14 +393,16 @@ async def lifespan(app: FastAPI):
     expiry_task = asyncio.create_task(periodic_prompt_log_expiry())
 
     yield
-    
+
     # Teardown
+    stop_stage_rechecks()
     for pipe in pipelines.all():
         pipe.dispatcher.stop()
     transcribe_task.cancel()  # ponytail: up to one interval of unprocessed speech is dropped on restart
     expiry_task.cancel()
     if cycle_task:
         cycle_task.cancel()
+    db.close()  # reopens on use, should anything still write
 
 
 app = FastAPI(title="Comack", lifespan=lifespan)
@@ -376,19 +424,34 @@ async def bearer_auth_middleware(request: Request, call_next):
 
 
 # --- Static and Web UI ---
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# "no-cache" means "ask before using your copy", not "do not store": every load revalidates
+# by ETag (a 304 when nothing changed), so a browser can never run a stale module next to
+# a fresh one, whether or not the pages' ?v= tags were bumped.
+REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files that are revalidated on every load (see REVALIDATE)."""
+
+    def file_response(self, *args, **kwargs) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(REVALIDATE)
+        return response
+
+
+app.mount("/static", RevalidatedStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
     index_file = STATIC_DIR / "index.html"
     if index_file.exists():
-        return FileResponse(index_file)
+        return FileResponse(index_file, headers=REVALIDATE)
     return HTMLResponse("<h1>Comack is running</h1><p>Static UI not yet written.</p>")
 
 
 @app.get("/reader", response_class=HTMLResponse)
 async def reader():
-    return FileResponse(STATIC_DIR / "reader.html")
+    return FileResponse(STATIC_DIR / "reader.html", headers=REVALIDATE)
 
 
 # --- WebSocket Endpoints ---
@@ -500,6 +563,19 @@ async def ws_events(websocket: WebSocket):
 
 # --- REST Endpoints ---
 
+def _panel_art(comic: Dict[str, Any]) -> List[int]:
+    """The 1-based panels of this issue whose raw model art was kept, i.e. the N for which
+    /api/comics/{issue}/panelN.png answers 200 (a procedural panel has none)."""
+    stem = f"issue_{comic['issue_number']:04d}_panel"
+    return [n for n in range(1, (comic.get("panel_count") or 0) + 1)
+            if (COMICS_DIR / f"{stem}{n}.png").exists()]
+
+
+def _with_panel_art(comic: Dict[str, Any] | None) -> Dict[str, Any] | None:
+    """The comic row plus `panel_art`, so a view need not probe for 404s. None stays None."""
+    return None if comic is None else {**comic, "panel_art": _panel_art(comic)}
+
+
 @lru_cache(maxsize=1)
 def hostname() -> str:
     """This machine's name; it does not change while the server runs."""
@@ -509,15 +585,28 @@ def hostname() -> str:
 def _stage_status() -> Dict[str, Any]:
     """The plugin each stage is running, and whether speech is being made up."""
     stages = runtime.stages()
-    return {**stages.names, "stt_fabricating": stt_fabricating(stages.stt)}
+    usable = "stt" not in runtime.problems()  # asking a broken stage for itself would retry it
+    return {**stages.names, "stt_fabricating": usable and stt_fabricating(stages.stt)}
+
+
+def _audio_status() -> Dict[str, float]:
+    """Speech discarded by MAX_BUFFERED_SPEECH_SECONDS, over every device's lane: what is
+    missing from the batch now waiting, and the running total since the server started."""
+    lanes = [pipe.transcriber for pipe in pipelines.all()]
+    return {
+        "dropped_seconds": sum(lane.dropped_seconds for lane in lanes),
+        "dropped_seconds_total": sum(lane.dropped_seconds_total for lane in lanes),
+    }
 
 
 @app.get("/api/plugins")
 async def get_plugins():
     """Per generation stage: the setting that selects its plugin, that setting's value,
-    the plugin it resolves to, and every plugin installed for it."""
+    the plugin it resolves to, and every plugin installed for it. `stage_errors` names each
+    stage that cannot run (a plugin that is not installed, or one that failed to start)."""
     return {
         "demo_mode": composition.demo_mode(settings),
+        "stage_errors": runtime.problems(),
         "stages": {
             stage: {
                 "setting": setting,
@@ -534,9 +623,9 @@ async def get_plugins():
 async def get_system_status():
     # Default device until per-device delivery and UI land (spec: delivery, web UI).
     arc = db.get_active_arc(DEFAULT_DEVICE_ID)
-    current = db.get_current_displayed_comic(DEFAULT_DEVICE_ID)
+    current = _with_panel_art(db.get_current_displayed_comic(DEFAULT_DEVICE_ID))
     sneaky = pipelines.for_device(DEFAULT_DEVICE_ID).dispatcher.get_status()
-    
+
     return {
         "status": "online",
         "timestamp": time.time(),
@@ -555,6 +644,8 @@ async def get_system_status():
             "pos_scramble_rate": settings.POS_SCRAMBLE_RATE
         },
         "stages": _stage_status(),
+        "stage_errors": runtime.problems(),
+        "audio": _audio_status(),
     }
 
 
@@ -579,7 +670,7 @@ async def get_devices():
         # own active arc and the issue its display is showing (spec V8 — the
         # UI groups by device, never by house).
         device["active_arc"] = db.get_active_arc(row["id"])
-        device["current_comic"] = db.get_current_displayed_comic(row["id"])
+        device["current_comic"] = _with_panel_art(db.get_current_displayed_comic(row["id"]))
         devices.append(device)
     return {
         "devices": devices,
@@ -688,7 +779,7 @@ async def get_current_comic(request: Request):
     comic = db.get_current_displayed_comic(device["id"])
     if not comic:
         raise HTTPException(status_code=404, detail="No displayed comic yet")
-    return comic
+    return _with_panel_art(comic)
 
 
 def _displayed_issue(device_id: str) -> int:
@@ -710,7 +801,7 @@ async def get_current_comic_bin(request: Request):
 
 @app.get("/api/comics/history")
 async def get_comic_history(limit: int = 20):
-    return db.get_recent_comics(limit=limit)
+    return [_with_panel_art(comic) for comic in db.get_recent_comics(limit=limit)]
 
 
 @app.get("/api/arcs")

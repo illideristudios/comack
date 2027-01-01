@@ -173,9 +173,6 @@ def test_whisper_stt_without_model_returns_empty():
 
 
 def test_demo_stt_phrases_match_the_legacy_fallback_and_can_be_seeded():
-    random.seed(7)
-    legacy = transcriber.Transcriber()._generate_fallback_speech(1.0)
-    assert legacy in stt_plugins.SHORT_PHRASES
     one, two = stt_plugins.create_demo(SETTINGS, seed="7"), stt_plugins.create_demo(SETTINGS, seed="7")
     assert [one.transcribe(SECOND) for _ in range(5)] == [two.transcribe(SECOND) for _ in range(5)]
     # duration follows the sample rate, not a fixed 16 kHz

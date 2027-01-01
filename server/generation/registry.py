@@ -7,6 +7,7 @@ A plugin factory is `create(settings, **options)`.
 """
 import logging
 import re
+from functools import cache
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, entry_points, version
 from typing import Any, Callable, Mapping
@@ -51,6 +52,9 @@ OPTION_PREFIX = "COMACK_PLUGIN_"
 _DIST = "comack"
 # Shadowing plugins already reported: listings are polled, the warning is said once each.
 _reported_shadows: set[tuple[str, str, str]] = set()
+# stage -> (the lookup that was scanned, name -> EntryPoint). Scanning the installed
+# distributions costs milliseconds per stage and listings are polled: see `invalidate`.
+_scans: dict[str, tuple[Any, dict]] = {}
 
 
 def _group(stage: str) -> str:
@@ -61,15 +65,27 @@ def _group(stage: str) -> str:
 
 def _third_party(stage: str) -> dict:
     """name -> EntryPoint for the stage. Names are lowercased, as selectors are, so any
-    plugin that is listed can be selected. A plugin named like a built-in is ignored, loudly."""
+    plugin that is listed can be selected. A plugin named like a built-in is ignored, loudly.
+    Scanned once and kept until `invalidate()` (or until the lookup itself is replaced)."""
+    group = _group(stage)
+    scanned = _scans.get(stage)
+    if scanned is not None and scanned[0] is entry_points:
+        return scanned[1]
     found = {}
-    for ep in entry_points(group=_group(stage)):
+    for ep in entry_points(group=group):
         name = ep.name.lower()
         if name in BUILTINS[stage]:
             _report_shadow(stage, ep)
             continue
         found.setdefault(name, ep)
+    _scans[stage] = (entry_points, found)
     return found
+
+
+def invalidate() -> None:
+    """Forget the scans: the next listing looks at what is installed now."""
+    _scans.clear()
+    _own_version.cache_clear()
 
 
 def _report_shadow(stage: str, ep) -> None:
@@ -81,6 +97,7 @@ def _report_shadow(stage: str, ep) -> None:
                    "built-in of that name; the built-in is used.", stage, ep.name, ep.value)
 
 
+@cache
 def _own_version() -> str | None:
     try:
         return version(_DIST)
@@ -120,6 +137,9 @@ def load(stage: str, name: str) -> Callable[..., Any]:
     if name in BUILTINS[stage]:
         return _import(BUILTINS[stage][name])
     plugins = _third_party(stage)
+    if name not in plugins:  # installed since the last scan?
+        _scans.pop(stage, None)
+        plugins = _third_party(stage)
     if name not in plugins:
         raise PluginNotFound(stage, name, sorted([*BUILTINS[stage], *plugins]))
     return plugins[name].load()

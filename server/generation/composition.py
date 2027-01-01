@@ -4,10 +4,12 @@ Reads settings structurally (getattr with defaults), so any object will do and a
 class without the selector fields behaves exactly like today.
 """
 import os
+import threading
 from dataclasses import dataclass
 from typing import Any, Mapping
 
 from server.generation import registry
+from server.generation.errors import PluginNotFound
 
 # stage -> the setting that names its plugin
 SELECTORS = {
@@ -63,3 +65,73 @@ def build_stages(settings: Any, env: Mapping[str, str] | None = None) -> Stages:
     built = {stage: registry.create(stage, name, settings, **registry.plugin_options(name, env))
              for stage, name in names.items()}
     return Stages(names=names, **built)
+
+
+class IsolatedStages:
+    """The same attributes as `Stages`, each stage built on its own. One that cannot be built
+    (a mistyped selector, a plugin factory that raises) leaves the others working: its error
+    is kept for `errors()` and raised only where that stage is used, which tries it again."""
+
+    def __init__(self, settings: Any, env: Mapping[str, str] | None = None):
+        self._settings = settings
+        self._env = os.environ if env is None else env
+        self.names: Mapping[str, str] = {stage: resolve_name(stage, settings) for stage in SELECTORS}
+        self._built: dict[str, Any] = {}
+        self._errors: dict[str, Exception] = {}
+        self._locks = {stage: threading.Lock() for stage in SELECTORS}  # one slow build blocks one stage
+        for stage in SELECTORS:
+            self._try(stage)
+
+    def _try(self, stage: str) -> None:
+        name = self.names[stage]
+        try:
+            self._built[stage] = registry.create(
+                stage, name, self._settings, **registry.plugin_options(name, self._env))
+        except Exception as error:  # a third-party factory may raise anything
+            self._errors[stage] = error
+        else:
+            self._errors.pop(stage, None)
+
+    def _get(self, stage: str) -> Any:
+        if stage not in self._built:
+            with self._locks[stage]:
+                if stage not in self._built:
+                    self._try(stage)
+                if stage not in self._built:
+                    raise self._errors[stage]
+        return self._built[stage]
+
+    def errors(self) -> dict[str, Exception]:
+        """stage -> why it could not be built, for the stages that are broken right now."""
+        return dict(self._errors)
+
+    @property
+    def stt(self) -> Any:
+        return self._get("stt")
+
+    @property
+    def miner(self) -> Any:
+        return self._get("miner")
+
+    @property
+    def story(self) -> Any:
+        return self._get("story")
+
+    @property
+    def image(self) -> Any:
+        return self._get("image")
+
+
+def describe_error(stage: str, name: str, error: Exception) -> str:
+    """One line naming the setting, its value and what went wrong (with the did-you-mean)."""
+    reason = str(error) if isinstance(error, PluginNotFound) else f"{type(error).__name__}: {error}"
+    return f"{SELECTORS[stage]}={name}: {reason}"
+
+
+def problems(stages: Any) -> dict[str, str]:
+    """stage -> a readable line, for each stage of `stages` that could not be built.
+    A plain `Stages` was built whole, so it has none."""
+    errors = getattr(stages, "errors", None)
+    if not callable(errors):
+        return {}
+    return {stage: describe_error(stage, stages.names[stage], error) for stage, error in errors().items()}

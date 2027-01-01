@@ -82,7 +82,8 @@ def _get_whisper_model():
                 _whisper_model = load(*_CPU)
             logger.info("faster-whisper model loaded successfully.")
         except Exception as e:
-            logger.warning(f"Could not load faster-whisper: {e}. Falling back to conversational mock/fallback transcriber.")
+            # What happens to speech now is the selected stage's to say (server/generation/builtin/stt.py).
+            logger.warning(f"Could not load faster-whisper: {e}. No Whisper model is available to this server.")
             _model_failed = True
             _whisper_model = None
         return _whisper_model
@@ -177,6 +178,7 @@ class Transcriber:
         self._segments: Deque[Tuple[bytes, float]] = deque()  # (pcm, timestamp), oldest first
         self._buffered_bytes = 0
         self.dropped_seconds = 0.0  # speech discarded by the cap since the last take
+        self.dropped_seconds_total = 0.0  # ...and since this lane was created
 
     def add_segment(self, segment: SpeechSegment):
         self._segments.append((segment.pcm_bytes, segment.timestamp))
@@ -211,11 +213,6 @@ class Transcriber:
         """The former name of transcribe(); batches go through it, so it can be replaced."""
         return self.transcribe(pcm_bytes)
 
-    def _generate_fallback_speech(self, duration_seconds: float) -> str:
-        """Legacy name: a canned phrase for that much speech, from the demo STT plugin."""
-        from server.generation.builtin.stt import DemoSTT
-        return DemoSTT().transcribe(bytes(int(duration_seconds * _BYTES_PER_SECOND)))
-
     def _speech_to_text(self) -> "SpeechToText":
         if self._stt is not None:
             return self._stt
@@ -238,6 +235,7 @@ class Transcriber:
             pcm, _ = self._segments.popleft()
             self._buffered_bytes -= len(pcm)
             self.dropped_seconds += len(pcm) / _BYTES_PER_SECOND
+            self.dropped_seconds_total += len(pcm) / _BYTES_PER_SECOND
         if first_drop and self.dropped_seconds:
             logger.warning(f"Buffered speech passed MAX_BUFFERED_SPEECH_SECONDS "
                            f"({cap / _BYTES_PER_SECOND:g}s): dropping the oldest audio until the next batch.")

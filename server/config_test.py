@@ -11,6 +11,7 @@ validate what the user typed before anything is saved; empty bodies test the
 current configuration.
 """
 import logging
+import os
 import traceback
 from pathlib import Path
 from typing import Any, Dict
@@ -69,9 +70,23 @@ def _import_faster_whisper():
     return faster_whisper
 
 
+def _hub_cache_dir() -> Path:
+    """Where huggingface_hub caches models, by its own rules: HF_HUB_CACHE, else
+    HF_HOME/hub, else XDG_CACHE_HOME/huggingface/hub, else ~/.cache/huggingface/hub."""
+    def from_env(name: str) -> Path | None:
+        raw = os.environ.get(name, "").strip()
+        return Path(raw).expanduser() if raw else None
+
+    if hub := from_env("HF_HUB_CACHE"):
+        return hub
+    if home := from_env("HF_HOME"):
+        return home / "hub"
+    return (from_env("XDG_CACHE_HOME") or Path.home() / ".cache") / "huggingface" / "hub"
+
+
 def _model_cache_dirs(size: str) -> list[Path]:
     """Cached faster-whisper model dirs for `size`, without any network call."""
-    cache = Path.home() / ".cache" / "huggingface" / "hub"
+    cache = _hub_cache_dir()
     if not cache.exists():
         return []
     return sorted(cache.glob(f"models--*faster-whisper-{size}"))
@@ -97,15 +112,11 @@ def _find(resp: httpx.Response, result: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def _redacted(text: str, secret: str) -> str:
-    return text.replace(secret, "***") if secret else text
-
-
 def _unreachable(result: Dict[str, Any], error: Exception, secret: str = "") -> Dict[str, Any]:
     """`secret` (the API key in play) is blanked out: a transport error can
     quote the header it refused, and the key may be a saved one shown masked."""
     result["detail"]["reachable"] = False
-    result["detail"]["error"] = _redacted(repr(error), secret)
+    result["detail"]["error"] = llm.redacted(repr(error), secret)
     result["message"] = "Could not reach the endpoint."
     return result
 
@@ -115,8 +126,8 @@ def _internal_error(result: Dict[str, Any], error: Exception, secret: str = "") 
     dead endpoint either: log it and report it under its own key. `secret`
     (the API key in play) is blanked out of both, and the stack is logged
     frame by frame because a formatted exception repeats its message."""
-    described = _redacted(repr(error), secret)
-    stack = _redacted("".join(traceback.format_tb(error.__traceback__)), secret)
+    described = llm.redacted(repr(error), secret)
+    stack = llm.redacted("".join(traceback.format_tb(error.__traceback__)), secret)
     logger.error("Connection probe failed internally: %s\n%s", described, stack)
     result["ok"] = False
     result["detail"]["internal_error"] = described
@@ -124,10 +135,7 @@ def _internal_error(result: Dict[str, Any], error: Exception, secret: str = "") 
     return result
 
 
-def _unsendable_position(api_key: str) -> int | None:
-    """1-based position of the first character an HTTP header cannot carry
-    (anything but printable ASCII), or None when the key can be sent."""
-    return next((at for at, char in enumerate(api_key, 1) if not " " <= char <= "~"), None)
+_unsendable_position = llm.unsendable_position  # the rule llm.bearer_headers enforces
 
 
 def _invalid_api_key(result: Dict[str, Any], setting: str, position: int) -> Dict[str, Any]:
@@ -211,7 +219,7 @@ async def test_image(overrides: Dict[str, Any] = Body(default={})):
     url = resolved["url"].strip()
     api_key = resolved.get("api_key", "").strip()
     if api_key == MASKED:
-        api_key = settings.FLUX_API_KEY
+        api_key = settings.FLUX_API_KEY.strip()  # as the renderer sends it
     if url:
         result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"mode": "external", "url": url}}
         bad_position = _unsendable_position(api_key)
@@ -220,7 +228,7 @@ async def test_image(overrides: Dict[str, Any] = Body(default={})):
         probe_url = llm.api_url(url, "models")
         try:
             # Bearer when a key is typed or already saved; never a paid generation.
-            headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+            headers = llm.bearer_headers(api_key) or None
             resp = await _http_get(probe_url, headers)
             return _find(resp, result)
         except UNREACHABLE_ERRORS as error:

@@ -40,15 +40,52 @@ def api_url(base_url: str, path: str) -> str:
     return f"{base}/{path}" if base.endswith("/v1") else f"{base}/v1/{path}"
 
 
+def unsendable_position(api_key: str) -> int | None:
+    """1-based position of the first character an HTTP header cannot carry
+    (anything but printable ASCII), or None when the key can be sent."""
+    return next((at for at, char in enumerate(api_key, 1) if not " " <= char <= "~"), None)
+
+
+class UnsendableKey(ValueError):
+    """An API key no HTTP header can carry. Says where the problem is, never what the key is."""
+
+    def __init__(self, position: int):
+        self.position = position
+        super().__init__(f"the API key cannot be sent: character {position} is not plain printable ASCII "
+                         "(often a stray symbol or line break from copy-paste)")
+
+
+def bearer_headers(api_key: str) -> Dict[str, str]:
+    """The Authorization header for `api_key`, trimmed (a key pasted with a trailing space or
+    line break is otherwise refused as an illegal header value); none for an empty key.
+    Raises UnsendableKey for a key the transport would refuse: its error quotes the header,
+    and callers up the stack log and store the errors they catch."""
+    key = api_key.strip()
+    if not key:
+        return {}
+    position = unsendable_position(key)
+    if position is not None:
+        raise UnsendableKey(position)
+    return {"Authorization": f"Bearer {key}"}
+
+
+def redacted(text: str, secret: str) -> str:
+    """`text` with `secret` blanked out, both as written and as repr() escapes it: a
+    transport error can quote the header it refused, and that must not reach a log."""
+    secret = secret.strip()
+    if not secret:
+        return text
+    for form in sorted({secret, repr(secret)[1:-1]}, key=len, reverse=True):
+        text = text.replace(form, "***")
+    return text
+
+
 def auth_headers(api_key: str | None = None, *, base_url: str = "") -> Dict[str, str]:
     """Bearer header for OpenAI-compatible providers (OpenRouter, OpenAI, …).
     `None` uses `LLM_API_KEY`; an explicit empty string means no header
     (local llama.cpp / Ollama, or a probe that cleared the key).
     OpenRouter also gets the optional attribution headers it documents."""
-    headers: Dict[str, str] = {}
-    key = (settings.LLM_API_KEY if api_key is None else api_key).strip()
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
+    headers = bearer_headers(settings.LLM_API_KEY if api_key is None else api_key)
     base = (base_url or settings.LLM_URL).lower()
     if "openrouter.ai" in base:
         headers.setdefault("HTTP-Referer", "https://github.com/locriani/comack")
@@ -102,6 +139,7 @@ async def complete_json(system_prompt: str, user_prompt: str, base_url: str = ""
             content = content.split("```")[1].split("```")[0].strip()
         return json.loads(content)
     except Exception as e:
-        entry["output"] = entry["output"] or f"error: {e!r}"
-        logger.warning(f"Failed to query the LLM at {url}: {e}")
+        # The error of a key that cannot be sent quotes the header: blank it in both places.
+        entry["output"] = entry["output"] or redacted(f"error: {e!r}", settings.LLM_API_KEY)
+        logger.warning("Failed to query the LLM at %s: %s", url, redacted(str(e), settings.LLM_API_KEY))
         return None
