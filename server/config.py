@@ -21,7 +21,20 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 logger = logging.getLogger("comack.config")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+
+# Process-environment-only overrides: they decide where .env itself lives, so
+# they cannot be read from it.
+DATA_DIR_VAR = "COMACK_DATA_DIR"
+ENV_FILE_VAR = "COMACK_ENV_FILE"
+
+
+def _path_from_env(name: str, default: Path) -> Path:
+    """An absolute path from env var `name`; unset or empty keeps `default`."""
+    raw = os.environ.get(name, "").strip()
+    return Path(os.path.abspath(Path(raw).expanduser())) if raw else default
+
+
+DATA_DIR = _path_from_env(DATA_DIR_VAR, BASE_DIR / "data")
 COMICS_DIR = DATA_DIR / "comics"
 AUDIO_DIR = DATA_DIR / "audio"
 STATIC_DIR = BASE_DIR / "server" / "web" / "static"
@@ -30,11 +43,15 @@ PRESETS_DIR = BASE_DIR / "presets"
 COMICS_DIR.mkdir(parents=True, exist_ok=True)
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
-ENV_FILE = BASE_DIR / ".env"
+ENV_FILE = _path_from_env(ENV_FILE_VAR, BASE_DIR / ".env")
 
 # Recognized environment variables that are NOT settings fields.
-# HF_HUB_OFFLINE is read by huggingface_hub at model load, not by config.
-KNOWN_EXTERNAL_VARS = {"HF_HUB_OFFLINE"}
+# HF_HUB_OFFLINE is read by huggingface_hub at model load, not by config;
+# the two path overrides are resolved above, before Settings exists.
+KNOWN_EXTERNAL_VARS = {"HF_HUB_OFFLINE", DATA_DIR_VAR, ENV_FILE_VAR}
+# Per-plugin options (COMACK_PLUGIN_<NAME>_<KEY>) belong to whichever plugin
+# <NAME> is: config cannot know their keys, so they are never reported unknown.
+PLUGIN_VAR_PREFIX = "COMACK_PLUGIN_"
 # Display panel size is fixed hardware spec: present in .env.example for
 # reference, deliberately not env-overridable (see Settings.DISPLAY_WIDTH).
 FIXED_VARS = {"DISPLAY_WIDTH", "DISPLAY_HEIGHT"}
@@ -45,6 +62,7 @@ FIXED_VARS = {"DISPLAY_WIDTH", "DISPLAY_HEIGHT"}
 COMACK_VAR_PREFIXES = (
     "LLM_", "MINER_", "WHISPER_", "FLUX_", "COMIC_", "SNEAKY_", "SECRET_",
     "POS_", "ARC_", "PROCESS_", "DEFAULT_LINES", "DISPLAY_", "COMACK_",
+    "STT_", "IMAGE_", "STORY_", "DEMO_", "VAD_", "MAX_BUFFERED", "COLOR_",
 )
 
 
@@ -148,6 +166,37 @@ class Settings(BaseSettings):
         "", description="Model name sent to the external image API in remote-only mode "
         "(empty = omit the field, the provider's default model is used).")
 
+    # ── Pipeline stages (plugins) & demo mode ─────────────────────────────
+    DEMO_MODE: bool = Field(
+        False, description="Run the whole pipeline on canned, offline stand-ins (no LLM, GPU or network): "
+        "every stage selector left on 'auto' resolves to its demo plugin. Requires restart.")
+    STT_BACKEND: str = Field(
+        "auto", description="Speech-to-text plugin. 'auto' = Whisper when it loads "
+        "(the demo plugin with DEMO_MODE=true).")
+    MINER_BACKEND: str = Field(
+        "auto", description="Room-note miner plugin. 'auto' = the LLM miner "
+        "(the demo plugin with DEMO_MODE=true).")
+    STORY_BACKEND: str = Field(
+        "auto", description="Story writer plugin. 'auto' = the LLM writer "
+        "(the canned writer with DEMO_MODE=true).")
+    IMAGE_BACKEND: str = Field(
+        "auto", description="Panel image generator plugin. 'auto' = the FLUX_* path: remote API when "
+        "FLUX_API_URL is set, else local diffusers (the stub artist with DEMO_MODE=true).")
+
+    # ── Voice activity & audio buffering ──────────────────────────────────
+    VAD_ENERGY_THRESHOLD: float = Field(
+        650.0, ge=0, description="Energy level above which an audio frame counts as speech (raise it in a noisy room).")
+    VAD_SPEECH_PAD_SECONDS: float = Field(
+        0.8, ge=0, description="Seconds of trailing silence before a speech segment is closed.")
+    MAX_BUFFERED_SPEECH_SECONDS: float = Field(
+        0, ge=0, description="Cap on speech held in memory between processing passes, in seconds; "
+        "the oldest audio is dropped beyond it (0 = unlimited).")
+
+    # ── Rendering ─────────────────────────────────────────────────────────
+    COLOR_BIN: Literal["eager", "lazy"] = Field(
+        "eager", description="When the colour e-paper binary is built: 'eager' = with every comic, "
+        "'lazy' = on first request.")
+
     # E-paper display specs: fixed hardware, not env-overridable.
     DISPLAY_WIDTH: ClassVar[int] = 800
     DISPLAY_HEIGHT: ClassVar[int] = 480
@@ -250,7 +299,7 @@ def find_unknown_env_vars(env: dict[str, str] | None = None) -> list[str]:
     known = _known_setting_names()
     unknown = set()
     for name in env:
-        if name in known:
+        if name in known or name.startswith(PLUGIN_VAR_PREFIX):
             continue
         if any(name.startswith(prefix) for prefix in COMACK_VAR_PREFIXES):
             unknown.add(name)
