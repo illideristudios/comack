@@ -57,6 +57,15 @@ SCRIPT = {"issue_number": 21, "title": "Bins", "layout_type": "splash",
           "panels": [{"scene_description": "a turnip"}]}
 
 
+def stamp_bin(comics_dir, seconds_after_page):
+    """Set the colour bin's age relative to its page. Explicit, because the two are written
+    milliseconds apart and a filesystem with coarse timestamps can give them the same one."""
+    out = comics_dir / "issue_0021_color.bin"
+    page_ns = (comics_dir / "issue_0021_color.png").stat().st_mtime_ns
+    os.utime(out, ns=(page_ns + seconds_after_page * 10**9,) * 2)
+    return out
+
+
 def test_eager_is_the_default_and_dithers_with_the_comic(comics_dir, dither, compositor):
     assert settings.COLOR_BIN == "eager"
 
@@ -90,19 +99,30 @@ def test_lazy_recompose_drops_the_bin_of_the_page_it_replaced(comics_dir, dither
     assert not (comics_dir / "issue_0021_color.bin").exists()
 
 
+def test_eager_recompose_dithers_again_whatever_the_old_bin_is_stamped(comics_dir, dither, compositor):
+    """A clock that stepped back must not leave the old page's bin looking fresh."""
+    compositor.compose_comic(SCRIPT)
+    stamp_bin(comics_dir, 1000)
+
+    compositor.compose_comic({**SCRIPT, "title": "Changed"})
+
+    assert dither.calls == 2
+    assert (comics_dir / "issue_0021_color.bin").read_bytes() == bytes([2]) * COLOR_BIN_BYTES
+
+
 def test_a_bin_newer_than_its_page_is_not_dithered_again(comics_dir, dither, compositor):
     compositor.compose_comic(SCRIPT)
+    stamp_bin(comics_dir, 10)
 
     compositor.write_color_bin(21)
 
     assert dither.calls == 1
 
 
-def test_a_bin_older_than_its_page_is_rebuilt(comics_dir, dither, compositor):
+@pytest.mark.parametrize("seconds_after_page", [-10, 0])  # the same timestamp proves nothing
+def test_a_bin_not_newer_than_its_page_is_rebuilt(seconds_after_page, comics_dir, dither, compositor):
     compositor.compose_comic(SCRIPT)
-    out = comics_dir / "issue_0021_color.bin"
-    page_time = (comics_dir / "issue_0021_color.png").stat().st_mtime
-    os.utime(out, (page_time - 10, page_time - 10))
+    out = stamp_bin(comics_dir, seconds_after_page)
 
     compositor.write_color_bin(21)
 
@@ -112,6 +132,7 @@ def test_a_bin_older_than_its_page_is_rebuilt(comics_dir, dither, compositor):
 
 def test_force_rebuilds_a_fresh_bin(comics_dir, dither, compositor):
     compositor.compose_comic(SCRIPT)
+    stamp_bin(comics_dir, 10)
 
     compositor.write_color_bin(21, force=True)
 

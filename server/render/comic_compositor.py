@@ -257,11 +257,9 @@ class ComicCompositor:
         return arts
 
     def _draw_panels(self, canvas, layout_type, panels, left, top, area_w, area_h, h,
-                     art_style: str = "",
-                     panel_arts: Optional[List[Optional[Image.Image]]] = None,
-                     generator: Optional[ImageGenerator] = None) -> List[Optional[Image.Image]]:
+                     *, art_style: str, panel_arts: Optional[List[Optional[Image.Image]]],
+                     generator: ImageGenerator) -> List[Optional[Image.Image]]:
         """Draws every panel; returns each panel's original model art (None for procedural art)."""
-        generator = generator or self._generator()
         originals = []
         for i, quad in enumerate(LAYOUTS[layout_type][1]):
             panel_data = panels[i] if i < len(panels) else {}
@@ -299,10 +297,8 @@ class ComicCompositor:
 
     def _render_panel(self, canvas: Image.Image, draw: ImageDraw.ImageDraw,
                       box: Tuple[int, int, int, int], text_box: Tuple[int, int, int, int],
-                      panel_data: Dict[str, Any], index: int,
-                      art_style: str = "",
-                      reuse_art: Optional[Image.Image] = None,
-                      generator: Optional[ImageGenerator] = None) -> Optional[Image.Image]:
+                      panel_data: Dict[str, Any], index: int, *, art_style: str,
+                      reuse_art: Optional[Image.Image], generator: ImageGenerator) -> Optional[Image.Image]:
         """Render illustration (filling box), then narrator box, speech balloons, and SFX (inside text_box).
         The caller clips to the panel shape and draws the frame. Returns the model's original art."""
         x0, y0, x1, y1 = box
@@ -314,7 +310,7 @@ class ComicCompositor:
         #    it means it cannot draw at all: procedural art)
         art = reuse_art
         if art is None:
-            art = (generator or self._generator()).generate(PanelRequest(
+            art = generator.generate(PanelRequest(
                 panel_data.get("scene_description", ""), (p_width, p_height),
                 art_style=art_style, text_anchor=anchor))
 
