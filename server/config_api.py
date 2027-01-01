@@ -122,6 +122,9 @@ def selector_errors(changes: dict[str, Any]) -> list[str]:
         if setting not in changes:
             continue
         name, choices = changes[setting], selector_choices(stage)
+        if name not in choices:  # installed since the plugins were last listed?
+            registry.invalidate()
+            choices = selector_choices(stage)
         if name not in choices:
             errors.append(f"{setting}: {PluginNotFound(stage, name, choices)}")
     return errors

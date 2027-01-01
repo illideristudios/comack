@@ -14,6 +14,7 @@ import logging
 import os
 import random
 import re
+import threading
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -149,11 +150,11 @@ def _write_cache(path: Path, built: Dict[str, List[str]]) -> None:
         logger.warning(f"Could not cache the scrambler word pools at {path}: {e}")
 
 
+_pools_lock = threading.Lock()
+
+
 @functools.cache
-def pools() -> Dict[str, List[str]]:
-    """Every Brown corpus word used 3+ times, grouped by Penn tag (~19k words). The first
-    build reads the corpus (~2s, plus importing nltk); it is cached as JSON under the data
-    directory, so later server starts load it in a few milliseconds without nltk."""
+def _pools_once() -> Dict[str, List[str]]:
     path = _cache_path()
     cached = _read_cache(path)
     if cached is not None:
@@ -161,6 +162,18 @@ def pools() -> Dict[str, List[str]]:
     built = _build_pools()
     _write_cache(path, built)
     return built
+
+
+def pools() -> Dict[str, List[str]]:
+    """Every Brown corpus word used 3+ times, grouped by Penn tag (~19k words). The first
+    build reads the corpus (~2s, plus importing nltk); it is cached as JSON under the data
+    directory, so later server starts load it in a few milliseconds without nltk.
+    Built once however many threads ask first: the others wait for that build."""
+    with _pools_lock:
+        return _pools_once()
+
+
+pools.cache_clear = _pools_once.cache_clear  # forget the in-memory pools (tests)
 
 
 def _tag(words: List[str]) -> List[Tuple[str, str]]:
