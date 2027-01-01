@@ -136,16 +136,24 @@ def test_connection_of_an_ended_thread_is_closed_when_the_next_one_opens(db, ope
 
 
 def test_event_loop_thread_and_to_thread_workers_both_work_and_reuse(db, opened):
+    workers = set()
+
+    def on_worker(call, *args):
+        workers.add(threading.get_ident())
+        return call(*args)
+
     async def scenario():
         db.set_state("loop", "1")
         for n in range(20):
-            await asyncio.to_thread(db.set_state, "worker", str(n))
+            await asyncio.to_thread(on_worker, db.set_state, "worker", str(n))
             assert db.get_state("worker") == str(n)
-        return await asyncio.to_thread(db.get_state, "loop")
+        return await asyncio.to_thread(on_worker, db.get_state, "loop")
 
     assert asyncio.run(scenario()) == "1"
-    # One for the loop thread, one for the single idle worker to_thread reuses.
-    assert len(opened) == 2
+    # One for the loop thread and one per worker thread, however many calls each
+    # made (the pool usually reuses one idle worker, now and then it starts a second).
+    assert workers and threading.get_ident() not in workers
+    assert len(opened) == 1 + len(workers)
 
 
 def test_failed_write_on_a_reused_connection_rolls_back_and_the_connection_stays_usable(db, opened):
@@ -155,3 +163,18 @@ def test_failed_write_on_a_reused_connection_rolls_back_and_the_connection_stays
 
     assert db.get_device("kitchen")["name"] == "Kitchen"
     assert len(opened) == 1 and not opened[0].in_transaction
+
+
+def test_failed_unit_of_work_leaves_nothing_for_the_next_call_to_commit(db):
+    """A reused connection outlives the failed call, so its half-done work must
+    be rolled back there and then: the next call's commit would publish it."""
+    db.create_device("kitchen", "Kitchen", "hash")
+    with pytest.raises(sqlite3.IntegrityError):
+        with db._connect() as conn:
+            conn.execute("INSERT INTO key_value (key, value) VALUES ('half', 'done')")
+            conn.execute("INSERT INTO devices (id, name, token_hash, created_at) VALUES ('kitchen', 'Again', 'h', 0)")
+
+    db.set_state("later", "ok")  # commits on the same connection
+
+    assert db.get_state("half") is None
+    assert in_thread(lambda: db.get_state("half")) is None  # nor visible to another connection
