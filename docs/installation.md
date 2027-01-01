@@ -66,7 +66,9 @@ What the script does and does not touch:
   demo is not one.
 - The first run needs the network once: the light core is installed from
   PyPI, and the privacy scrambler downloads its NLTK tagger and word corpus
-  the first time it scrambles text. Nothing else leaves the machine.
+  the first time it scrambles text. The server sends nothing else; the
+  dashboard page also loads a script and fonts from two public CDNs
+  ([the full list](../README.md#privacy--ethics-summary)).
 - A `.venv` made by `uv venv` (which has no `pip`) works: the script installs
   with `uv pip` when the venv has no pip and `uv` is on `PATH`.
 

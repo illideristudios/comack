@@ -100,6 +100,10 @@ scheduled.
   and each device can carry its own hashed token. Next layers: a
   reverse-proxy/Tailscale walkthrough for exposure beyond one host, and rate
   limiting.
+- **Bundled dashboard assets.** The dashboard loads Tailwind from
+  `cdn.tailwindcss.com` and fonts from Google Fonts. Serving both from
+  `/static` would make it work offline and remove a third-party script from a
+  page that holds the `WEB_TOKEN`.
 - **Optional attribution headers.** Requests to OpenRouter carry
   `HTTP-Referer` and `X-OpenRouter-Title` headers naming this project; a
   setting to turn them off does not exist yet.

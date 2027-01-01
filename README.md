@@ -6,11 +6,12 @@
 ever-evolving surreal comic strip.** A Seeed **reTerminal E1001** (ESP32-S3,
 7.5″ 800×480 e-paper, PDM microphone) sits in your room and streams audio to a
 server you own. The server transcribes what it hears, filters it through a
-part-of-speech word-scramble that makes attribution impossible, and feeds the
+part-of-speech word-scramble that blurs who said what, and feeds the
 scrambled residue to an LLM that mines story material. Stories grow into
 multi-panel narrative arcs, get rendered as comics, and appear on the e-paper
-on the wall. You never see raw transcripts — your guests' words become dream
-material before anything is stored.
+on the wall. Raw audio and raw transcripts are never stored or shown — but the
+scramble is a blur, not anonymisation: [read what it does and does not
+hide](#privacy--ethics-summary) before you point it at a room.
 
 | Dashboard | Archive | Reader |
 |---|---|---|
@@ -92,7 +93,7 @@ set. All paths, first run, and the onboarding walkthrough:
 
 ```
 room audio → voice activity detection → Whisper transcription (local)
-          → POS word-scramble  ← the only text that is stored or sent onward
+          → POS word-scramble  ← raw text stops here; only scrambled text goes on
           → LLM story mining → narrative arcs (12–60 panels)
           → comic render (local diffusers or external API)
           → e-paper on the wall + web dashboard/reader
@@ -131,29 +132,47 @@ Comack is built to listen to a room, and that demands care:
 - **Designed for your own space** — a device you own, streaming to a server
   you own, storing on a disk you own. No cloud, no accounts. Run it where
   everyone present can see the e-paper, and tell your guests what it is.
-- **Local-first** — audio, transcripts, story state and comics live in `data/`
-  on the machine running the server. Nothing is replicated or phoned home.
-- **The POS scramble is built-in deniability** — before a sentence is stored
-  or sent anywhere, most content words are swapped for random
-  same-part-of-speech stand-ins. Sentence structure survives; meaning and
-  attribution do not. What the LLM mines, and what ends up on disk, is that
-  scrambled text — not what was said.
-- **Every outbound connection, listed.** The server makes four kinds, and
-  your audio and raw transcripts are not part of any of them:
-  - your LLM endpoint (`LLM_URL`) receives scrambled text only — self-host it
-    and that text never leaves your network. When the endpoint is
-    `openrouter.ai`, each request also carries two attribution headers naming
+- **It listens all the time** — while a device is connected, all speech it
+  picks up is transcribed and mined. Secret phrases and "sneaky" mode only
+  decide when a comic is *shown*; they do not gate what is heard.
+- **Local-first** — mined story lines, story state and comics live in `data/`
+  on the machine running the server. Audio and raw transcripts are held in
+  memory while they are processed and never written to disk. There is no
+  telemetry.
+- **The POS scramble blurs; it does not anonymise.** Before any text is sent
+  or stored, about a quarter of the words (`POS_SCRAMBLE_RATE`, default
+  `0.25`) are swapped for random same-part-of-speech stand-ins, and numbers of
+  three or more digits are altered. Most words survive that pass, and so can
+  names, places and facts: a given name got through about two times in three
+  when we measured it.
+  That once-scrambled text is what your LLM endpoint receives first. What is
+  stored has been through a second scramble and three LLM rewrites, which
+  moves it further from what was said but guarantees nothing. Raise the rate
+  for more distance, and self-host the LLM if the room is sensitive.
+- **Every outbound connection, listed.** The server makes these, and your
+  audio and raw transcripts are not part of any of them:
+  - your LLM endpoint (`LLM_URL`, and `MINER_LLM_URL` if you set one)
+    receives scrambled text only — self-host both and that text never leaves
+    your network. When the endpoint is `openrouter.ai`, each request also carries two attribution headers naming
     this project (`HTTP-Referer`, the project's repository URL, and
     `X-OpenRouter-Title: Comack`); there is no setting to turn them off yet;
   - an external image API, only if you configure one (`FLUX_API_URL`),
-    receives panel descriptions written by the LLM;
-  - Hugging Face, for one-time downloads of the Whisper and image models you
-    select (local inference only);
+    receives panel descriptions written by the LLM. If it answers with image
+    links, the server downloads them from whatever host they name;
+  - Hugging Face, to download the Whisper and image models you select and to
+    check for new revisions when they load (local inference only;
+    `HF_HUB_OFFLINE=1` stops the checks once the models are cached);
   - the NLTK data servers, for a one-time download of the part-of-speech
     tagger and the Brown word corpus the scrambler needs. This one is not
     optional: it happens the first time text is scrambled, including in the
     demo. Pre-fetch with `python -m nltk.downloader
     averaged_perceptron_tagger_eng brown` to run fully offline afterwards.
+
+  Your **browser** makes two more when it opens the dashboard: the Tailwind
+  script from `cdn.tailwindcss.com` and fonts from Google Fonts (the reader
+  loads only the fonts). Those hosts see your IP address, and the script runs
+  in a page that holds your `WEB_TOKEN`. Bundling both is on the
+  [roadmap](ROADMAP.md).
 - **Silence is discarded** — voice activity detection runs first; noise and
   silence are dropped before transcription, not merely ignored. The onboarding
   wizard makes the capture-consent acknowledgement explicit and unavoidable.

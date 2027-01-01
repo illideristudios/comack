@@ -21,6 +21,10 @@ STALE_PHRASES = [
     "full pinned set",         # requirements.txt holds floors, not pins
     "5.0-1440.0 min",          # the old scheduler defaults in a log example
     "Generate Comic Now",      # the dashboard button is "New comic"
+    "attribution impossible",  # the scramble leaves most words, names included
+    "most content words",      # POS_SCRAMBLE_RATE defaults to a quarter of them
+    "built-in deniability",
+    "Nothing else leaves the machine",  # the dashboard loads two public CDNs
 ]
 
 
