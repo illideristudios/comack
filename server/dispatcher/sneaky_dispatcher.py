@@ -6,7 +6,7 @@ to silently refresh its e-Paper screen.
 import time
 import asyncio
 import logging
-from typing import Optional, Dict, Any, Callable, List
+from typing import Optional, Dict, Any, Awaitable, Callable, List
 from server.config import settings
 from server.storage import DEFAULT_DEVICE_ID, db
 from server.audio.vad import AudioVAD
@@ -14,12 +14,18 @@ from server.audio.vad import AudioVAD
 logger = logging.getLogger("comack.sneaky")
 
 
+MIN_WAKE_SECONDS = 0.25   # floor between checks, so a nearly-met gate never spins
+SPEECH_WAKE_SECONDS = 1.0  # while the room talks the gate cannot be timed: look again soon
+
+
 class SneakyDispatcher:
     def __init__(self, vad: AudioVAD, device_id: str = DEFAULT_DEVICE_ID,
-                 on_dispatch: Optional[Callable[[Dict[str, Any]], None]] = None):
+                 on_dispatch: Optional[Callable[[Dict[str, Any]], None]] = None,
+                 sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep):
         self.vad = vad
         self.device_id = device_id  # the only slot this dispatcher may fill or release
         self.on_dispatch = on_dispatch
+        self._sleep = sleep
         self.pending_comic: Optional[Dict[str, Any]] = None
         self._running = False
         self._task: Optional[asyncio.Task] = None
@@ -39,8 +45,8 @@ class SneakyDispatcher:
 
     def stop(self):
         self._running = False
-        if self._task:
-            self._task.cancel()
+        if self._task and self._task is not _current_task():
+            self._task.cancel()  # the monitor itself just falls out of its loop
 
     def queue_comic(self, comic_dict: Dict[str, Any]):
         """Place a newly generated comic into THIS device's stealth queue."""
@@ -78,48 +84,46 @@ class SneakyDispatcher:
         }
 
     async def _monitor_loop(self):
-        """Continuously monitors silence duration while a comic is queued."""
-        while self._running:
+        """Watch the room while a comic waits; ends as soon as nothing is pending.
+        Held comics from before a restart re-enter through queue_comic
+        (DevicePipeline), so an idle slot needs no task and no database."""
+        while self._running and self.pending_comic:
             try:
-                await asyncio.sleep(1.0)
-                
-                if not self.pending_comic:
-                    # Safety net (device-scoped): a held row this slot has not seen yet.
-                    held = db.get_stealth_hold_comic(self.device_id)
-                    if held:
-                        self.pending_comic = held
-                    else:
-                        continue
-                        
-                silence_duration = self.vad.current_silence_seconds
-                is_speaking = self.vad.is_speaking
-                
-                if is_speaking and settings.SNEAKY_SILENCE_SECONDS > 0:
-                    # Voice detected: screen must not update! (unless the silence gate is off)
-                    continue
-                    
-                # Check if strict silence threshold is satisfied
-                if silence_duration >= settings.SNEAKY_SILENCE_SECONDS:
-                    logger.info(
-                        f"STRICT SILENCE DETECTED for device '{self.device_id}' "
-                        f"({silence_duration:.1f}s >= {settings.SNEAKY_SILENCE_SECONDS:.0f}s). "
-                        f"Executing sneaky release of Comic #{self.pending_comic['issue_number']}!"
-                    )
-                    comic = self.pending_comic
-                    self._execute_dispatch(comic, forced=False)
-                    self.stop()  # nothing pending: the next queued comic re-arms the loop
-                    
+                await self._sleep(self._next_wake_seconds())
+                self._release_if_quiet()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"Error in sneaky monitor loop: {e}")
+        if self._task is _current_task():
+            self._running = False
+
+    def _next_wake_seconds(self) -> float:
+        """The silence still owed, rather than a fixed poll."""
+        owed = max(MIN_WAKE_SECONDS, settings.SNEAKY_SILENCE_SECONDS - self.vad.current_silence_seconds)
+        return min(owed, SPEECH_WAKE_SECONDS) if self.vad.is_speaking else owed
+
+    def _release_if_quiet(self):
+        comic = self.pending_comic
+        required = settings.SNEAKY_SILENCE_SECONDS
+        if not comic or (self.vad.is_speaking and required > 0):
+            return  # voice detected: the screen must not update (unless the gate is off)
+        silence_duration = self.vad.current_silence_seconds
+        if silence_duration >= required:
+            logger.info(
+                f"STRICT SILENCE DETECTED for device '{self.device_id}' "
+                f"({silence_duration:.1f}s >= {required:.0f}s). "
+                f"Executing sneaky release of Comic #{comic['issue_number']}!"
+            )
+            self._execute_dispatch(comic, forced=False)
 
     def _execute_dispatch(self, comic: Dict[str, Any], forced: bool = False):
         """Mark comic displayed in DB and notify connected devices."""
         silence_sec = self.vad.current_silence_seconds
         db.mark_comic_displayed(comic["id"], silence_seconds=silence_sec)
         self.pending_comic = None
-        
+        self.stop()  # nothing pending: the next queued comic re-arms the monitor
+
         payload = {
             "event": "SNEAKY_COMIC_REFRESH",
             "device_id": self.device_id,
@@ -136,3 +140,10 @@ class SneakyDispatcher:
         
         if self.on_dispatch:
             self.on_dispatch(payload)
+
+
+def _current_task() -> Optional[asyncio.Task]:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
