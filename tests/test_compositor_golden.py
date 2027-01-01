@@ -16,7 +16,7 @@ from server.layouts import LAYOUTS
 from server.render import flux_generator as fg
 from server.render.comic_compositor import comic_compositor
 
-# (layout, model art?) -> (sha256 of issue.bin, sha256 of the colour page's RGB bytes)
+# (layout, model art?) -> (sha256 of issue.bin, sha256 of the colour page's RGB bytes), on arm64
 GOLDEN = {
     ("diagonal-split", True): (
         "6af0c9047cf889c5911469cd93be8aabcc605bdbca819a4d19d1d73cce323e48",
@@ -30,6 +30,14 @@ GOLDEN = {
     ("two-columns", True): (
         "d8c8f8f68a168f49c15c54ff88d453a91e5226d149f938238bdeff62e2fdc17b",
         "cfa6d47d71eadb4832e5e018b9e47b0bd78de9ab4e65eb32d3e4a691fcad314b"),
+}
+
+# Pillow's contrast step rounds differently on x86-64 (see test_dither_spectra6.py), which moves
+# a few dots of the 1-bit page where there is model art. The colour page is the same everywhere.
+X86_64_BIN = {
+    "diagonal-split": "179fe3c97398b36730f21bb529554a6feb1ae1a2daba4a0c81ec52f5f96dff4b",
+    "splash-inset": "156df2793ad93523e1088976fb282e2b38ac82bf53d064901f64ad1ac8fdbc76",
+    "two-columns": "a4059d9bf95e5d7c9b478f09a6d31bb74126175a8e87f78b46c7898cc0601de5",
 }
 
 
@@ -98,4 +106,6 @@ def test_composed_page_is_pixel_identical(layout, model_art, pinned_rendering, m
 
     with Image.open(pinned_rendering / "issue_0007_color.png") as page:
         colour = page.convert("RGB").tobytes()
-    assert (sha(bin_path.read_bytes()), sha(colour)) == GOLDEN[(layout, model_art)]
+    expected_bin, expected_colour = GOLDEN[(layout, model_art)]
+    assert sha(colour) == expected_colour
+    assert sha(bin_path.read_bytes()) in {expected_bin, X86_64_BIN.get(layout, expected_bin)}
