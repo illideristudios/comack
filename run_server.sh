@@ -31,6 +31,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 if [ ! -x ".venv/bin/python" ]; then
     echo "error: no virtual environment here (.venv/bin/python is missing)." >&2
     echo "       Run ./scripts/setup.sh first, or ./scripts/demo.sh to just try it." >&2
+    echo "       Comack installed in another environment? Start it there with: python -m server" >&2
     exit 1
 fi
 

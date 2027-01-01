@@ -74,15 +74,48 @@ STORY_BACKEND=canned
 - A plugin name selects that plugin. Names are case-insensitive.
 - `auto`, the default, means today's behaviour: `stt=auto`, `miner=llm`, `story=llm`,
   `image=auto`.
-- An unknown name is an error that lists the installed plugins for the stage and
-  suggests the closest match.
 - A third-party plugin cannot take the name of a built-in: it is ignored with a warning
-  and the built-in is used.
-- The stages are built once, on first use. Restart the server after changing a selector.
+  in the log and the built-in is used.
+- No restart is needed. Set from the dashboard's Settings page or `PATCH /api/config`, a
+  selector takes effect at the next use of its stage: the next speech segment, mining
+  pass or comic. Work already in flight finishes with the plugin it started with. The
+  Settings page offers exactly the names that are installed.
 
-`GET /api/plugins` reports, per stage, the setting, its value, the plugin it resolved to
-and every installed plugin with its source (`builtin` or `entry_point`), distribution and
-version.
+### A name that is not installed
+
+All four stages are built together, so one wrong name stops all of them. What happens
+depends on where the name was written:
+
+- **In `.env` or the environment, it stops the server at startup.** The log ends with
+  the error and `Application startup failed`:
+
+  ```
+  server.generation.errors.PluginNotFound: No image plugin named 'stubb'. Available: auto, diffusers, openai, stub. Did you mean 'stub'?
+  ```
+
+  Fix the line and start again. The usual causes are a typo and a plugin installed into
+  a different environment from the one the server runs in.
+- **Through the Settings page or `PATCH /api/config`, it is rejected** with HTTP 400 and
+  the same message, and nothing changes.
+
+### Seeing what is installed
+
+`GET /api/plugins` reports, per stage, the setting, its value (`selected`), the plugin
+it resolved to (`resolved`) and every installed plugin with its source (`builtin` or
+`entry_point`), distribution and version. With the example plugin installed and selected:
+
+```json
+{"demo_mode": true,
+ "stages": {"image": {"setting": "IMAGE_BACKEND", "selected": "checkerboard", "resolved": "checkerboard",
+                      "available": [{"name": "auto", "source": "builtin", "dist": "comack", "version": "0.1.1"},
+                                    {"name": "checkerboard", "source": "entry_point", "dist": "comack-plugin-example", "version": "0.1.0"},
+                                    "..."]},
+            "...": {}}}
+```
+
+The startup log says the same in short
+(`Generation stages: stt=demo, miner=demo, story=canned, image=checkerboard`), and
+`GET /api/status` carries the four resolved names under `stages`.
 
 ### DEMO_MODE
 
@@ -91,8 +124,12 @@ version.
 still wins, so you can run the demo pipeline with one real stage:
 
 ```bash
-DEMO_MODE=true IMAGE_BACKEND=openai python -m server
+DEMO_MODE=true IMAGE_BACKEND=openai FLUX_API_URL=https://images.example/v1 python -m server
 ```
+
+(`openai` draws through the image API at `FLUX_API_URL`. Without one the server still
+starts, and each comic fails with `IMAGE_BACKEND=openai needs FLUX_API_URL, which is not
+set`.)
 
 ### Plugin options
 
@@ -106,6 +143,13 @@ strings:
 IMAGE_BACKEND=checkerboard
 COMACK_PLUGIN_CHECKERBOARD_SQUARE=12     # -> create(settings, square="12")
 ```
+
+A plugin named `my-stt` reads `COMACK_PLUGIN_MY_STT_<KEY>`. Options are read each time
+the stages are built (at startup and after a selector or `DEMO_MODE` change), from the
+settings file overlaid by the process environment. Comack does not validate them, does
+not show them in `GET /api/config`, and never reports them as unknown settings: checking
+the values is the plugin's job. The built-in plugins take no options; they read the
+`LLM_*`, `WHISPER_*` and `FLUX_*` settings.
 
 ## The privacy rule
 
@@ -164,25 +208,46 @@ selector takes (`pyproject.toml`):
 checkerboard = "comack_plugin_example:create"
 ```
 
-**4. Install and select.** Install the package into the environment the server runs in,
-then select it:
+**4. Install and select.** Install the package into the environment the server runs in
+(with the venv active, or `uv pip install -e ...` for a venv made by `uv`), then select
+it:
 
 ```bash
 pip install -e examples/comack-plugin-example
 IMAGE_BACKEND=checkerboard DEMO_MODE=true python -m server
 ```
 
+`DEMO_MODE=true` fills the other three stages with their offline stand-ins, so comics
+are drawn with checkerboard panels and no LLM or GPU. `python -m server` reads the
+checkout's `.env` and writes to its `data/`; to try the plugin without touching either,
+use the demo's own settings and data instead:
+
+```bash
+IMAGE_BACKEND=checkerboard ./scripts/demo.sh
+```
+
+Check it took: `GET /api/plugins` lists `checkerboard` with source `entry_point` and the
+distribution `comack-plugin-example`. On an empty data directory the server draws issue
+#001 by itself a few seconds after it starts, and `/api/comics/1/panel1.png` is a
+checkerboard. Where comics already exist (you ran the demo before, say), nothing new is
+drawn at startup and the old issues keep their old art: press **New comic** on the
+dashboard (`POST /api/comics/generate`) and look at the newest issue.
+
 Listing plugins never imports them; only the selected plugin's module is loaded. Keep
 heavy imports (torch, a model SDK) inside `generate` or the constructor so that merely
-being installed costs nothing.
+being installed costs nothing. A factory that raises stops the stages from being built,
+exactly like a name that is not installed, so fail there only for a configuration the
+plugin cannot run with.
 
 **5. Test it against the contract.**
 [`tests/contracts/stage_contracts.py`](../tests/contracts/stage_contracts.py) has one
 reusable check per stage: `assert_stt_contract`, `assert_miner_contract`,
 `assert_story_writer_contract` and `assert_image_generator_contract`. Each verifies the
 Protocol and makes one call with tiny inputs. Stub out your network or model first; the
-helpers do not. From your plugin's own test suite, with a Comack checkout's
-`tests/contracts` directory on `sys.path`:
+helpers do not. They import `server.generation.ports`, so run them in an environment
+that has Comack installed, with a Comack checkout's `tests/contracts` directory on the
+path (`PYTHONPATH=/path/to/comack/tests/contracts pytest`). From your plugin's own test
+suite:
 
 ```python
 from types import SimpleNamespace
@@ -199,8 +264,9 @@ def test_checkerboard_honours_the_image_contract():
 ```
 
 Comack's own suite runs the same checks over every built-in
-(`tests/contracts/test_builtin_contracts.py`) and over this example, discovered through
-its entry point (`tests/test_example_plugin.py`).
+(`tests/contracts/test_builtin_contracts.py`) and over this example
+(`tests/test_example_plugin.py`), which it also discovers the way a real install is
+discovered: from a `.dist-info` directory on `sys.path`, through `GET /api/plugins`.
 
 ## Using a stage from code
 

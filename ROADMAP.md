@@ -16,8 +16,17 @@ Shipped across recent rounds (visible in the git log and the links from
   plus a tip-tree hygiene guard.
 - **One-command demo and pluggable stages** — `./scripts/demo.sh` shows a
   comic with no LLM or GPU; speech-to-text, note mining, story writing and
-  image generation are plugins selected by name
-  ([docs/plugins.md](docs/plugins.md)).
+  image generation are plugins selected by name, third-party packages can add
+  their own through entry points, and `GET /api/plugins` lists what is
+  installed ([docs/plugins.md](docs/plugins.md)).
+- **Ports and use cases** — comic generation, intake and pacing are plain
+  classes behind `typing.Protocol` interfaces (`server/application/`), tested
+  with in-memory fakes; the test suite is isolated from the checkout's data,
+  the developer's environment and the network.
+- **Dashboard accessibility** — modal dialogs with focus management, a live
+  region, reduced motion, phone layout.
+- **Firmware resilience** — reconnect and poll backoff during a server
+  outage; modem sleep when the device is not on a tailnet.
 - **Settings-driven launchers** — `python -m server` binds `HOST` / `PORT`
   from `.env`; the systemd unit, Docker image and scripts all start through
   it.
@@ -34,8 +43,41 @@ Shipped across recent rounds (visible in the git log and the links from
 - **Optional access control** — `WEB_TOKEN` bearer auth for `/api` and the
   event feed, with device-critical paths kept open.
 - **Documentation** — [docs/](docs/) (installation, configuration reference,
-  self-hosting, troubleshooting) with real UI screenshots and explicit
-  executed-vs-inspected verification notes; a [CHANGELOG](CHANGELOG.md).
+  self-hosting, troubleshooting, plugins) with explicit executed-vs-inspected
+  verification notes, tests that fail when the docs drift from the code, and a
+  [CHANGELOG](CHANGELOG.md).
+
+## Pipeline & plugins
+
+Known rough edges in the plugin work that landed; each is small and none is
+scheduled.
+
+- **A bad selector cannot be repaired from the dashboard.** A stage name in
+  `.env` that is not installed stops the server at startup, by design, so the
+  fix has to be made in the file. Starting with that stage disabled and a
+  banner on the Settings page would be kinder.
+- **A plugin that fails to build after it was selected.** `PATCH /api/config`
+  checks that the name is installed but does not build the plugin, so a
+  third-party factory that raises turns every `/api/status` poll into an
+  error until another plugin is selected.
+- **Stale "fabricating speech" flag.** `stages.stt_fabricating` in
+  `/api/status` is probed at startup and not again after a selector or
+  `DEMO_MODE` change on a running server.
+- **Entry points are rescanned on every listing.** `GET /api/config` and
+  `GET /api/plugins` each scan the installed distributions; a cache in the
+  registry would make them cheap again on large environments.
+- **Selectors written by hand keep their spelling.** `IMAGE_BACKEND=Stub` in
+  `.env` works, but `GET /api/config` reports it as written rather than as
+  the choice it matched; only PATCH normalises.
+- **First scramble on a cold start.** The scrambler's word pools are built on
+  first use without a lock, so speech arriving in the first seconds of a
+  first boot can build them twice.
+- **The Whisper probe and `HF_HOME`.** The connection probe looks for cached
+  models under `~/.cache/huggingface` only; in the Docker image, which moves
+  the cache to the data volume, it is expected to report a cached model as
+  "will download". Reasoned from the code, not run in a container.
+- **Screenshots.** The images in the docs predate the dashboard's
+  accessibility pass and have not been retaken.
 
 ## Device & display
 
@@ -49,10 +91,6 @@ Shipped across recent rounds (visible in the git log and the links from
   onboarding preflills the three hardware presets, but one-click *scene*
   presets — "party", "office", "quiet evening" — that set several fields at
   once (cadence, scramble rate, arc bounds) don't exist yet.
-- **Empty-vs-set secrets.** Secret-shaped fields render the same masked
-  placeholder whether or not they hold a value; a distinct "not set" state
-  would make the settings page more legible. (Found during the docs pass;
-  reported rather than fixed.)
 - **Demo GIFs.** The README now carries real screenshots; short clips of the
   reader and an e-paper refresh cycle are still wanted.
 
@@ -76,9 +114,13 @@ Shipped across recent rounds (visible in the git log and the links from
 
 - **A Docker image that has been built in CI.** The image and compose file
   are checked statically only; nothing builds or smoke-tests the container
-  yet. A light image (core dependencies, external APIs), a non-root user, a
+  yet, and the project's own documentation passes have not built it either. A light image (core dependencies, external APIs), a non-root user, a
   healthcheck and a port mapping that works on Docker Desktop belong to the
   same piece of work.
+- **Older Node and Linux CI.** The JavaScript tests have only been run on
+  Node 26 locally (CI uses 22; 20.4 is the declared floor), and the
+  compositor's golden image hashes were captured on macOS; neither has been
+  confirmed on every platform it claims.
 - **Reproducible installs.** `requirements.txt` and `pyproject.toml` hold
   minimum versions, not pins; a lockfile would make Docker and CI installs
   repeatable.

@@ -34,16 +34,19 @@ and isn't reachable:
 
 ```sh
 git clone https://github.com/locriani/comack && cd comack && ./scripts/demo.sh
-# Dashboard: http://127.0.0.1:8000/
+# Dashboard: http://127.0.0.1:8000/     (the script prints it; --port N picks another port)
 ```
 
-The script creates `.venv`, installs the light core (no torch, no diffusers)
-and starts the server with `DEMO_MODE=true`: a canned room transcript goes
-through the real privacy scramble, a canned story writer scripts it, and
-stand-in panels are drawn without a model, so a first comic appears with
-nothing to configure. Demo settings and data live in `data/demo/`; your own
-`.env` and `data/` are never touched. The first run needs the network once,
-for `pip` and for the NLTK word lists the scrambler uses.
+Needs Python 3.11 or newer. The script creates `.venv`, installs the light
+core (no torch, no diffusers) and starts the server with `DEMO_MODE=true`: a
+canned room transcript goes through the real privacy scramble, a canned story
+writer scripts it, and stand-in panels are drawn without a model, so a first
+comic is on the dashboard a few seconds after the server starts, with nothing
+to configure. The script writes its settings to `data/demo/demo.env` and keeps
+the demo's database and comics next to it in `data/demo/`; your own `.env` and
+`data/` are never touched. Stop it with Ctrl-C; delete `data/demo/` to start
+over. The first run needs the network once, to install the packages and for
+the NLTK word lists the scrambler uses.
 
 Every stage the demo swaps out (speech-to-text, note mining, story writing,
 image generation) is a plugin you can replace with your own:
@@ -73,12 +76,16 @@ demo or the venv path instead. Deployment details:
 
 ```sh
 ./scripts/setup.sh          # venv + light core + .env; --ai adds local Whisper and rendering
-./run_server.sh             # python -m server, bound to HOST / PORT from .env
+./run_server.sh             # .venv/bin/python -m server, bound to HOST / PORT from .env
 # optional second terminal, a desktop stand-in for the e-paper device:
 .venv/bin/python simulator/reterminal_sim.py --host localhost --port 8000
 ```
 
-All paths, first run, and the onboarding walkthrough:
+`setup.sh` also renders a systemd unit and installs it where systemd is
+present; add `--no-systemd` to stay inside the checkout. By hand it is two
+commands — `pip install -e .` in a venv, then `python -m server` — and
+without an LLM configured the server says so and draws nothing until one is
+set. All paths, first run, and the onboarding walkthrough:
 [docs/installation.md](docs/installation.md).
 
 ## How it works
@@ -113,6 +120,7 @@ device firmware: [firmware/README.md](firmware/README.md).
 | `server/` | Python FastAPI server: VAD, transcription, scramble, mining, narrative, rendering, storage, web UI |
 | `simulator/` | Python desktop stand-in for the device hardware (`reterminal_sim.py`) |
 | `scripts/` | `demo.sh` (one-command demo), `setup.sh` (venv/systemd install), device provisioning |
+| `examples/` | `comack-plugin-example`: a complete third-party image-generator plugin to copy from |
 | `presets/` | Ready-made `.env` profiles: local GPU, external APIs, CPU only |
 | `tests/` | Python test suite (runs without the heavy AI dependencies) |
 

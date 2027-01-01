@@ -115,30 +115,48 @@ fi
 VENV_PY=".venv/bin/python"
 
 # ── 3. Dependencies ──────────────────────────────────────────────────────────
-# Installed-package metadata is the "already done" marker: offline and fast.
-if "$VENV_PY" -m pip show comack >/dev/null 2>&1; then
+# Installed-package metadata is the "already done" marker: offline, fast, and
+# it needs no pip in the venv.
+has_dist() {
+    "$VENV_PY" -c 'import importlib.metadata as m, sys; m.version(sys.argv[1])' "$1" >/dev/null 2>&1
+}
+
+# pip when the venv has it; uv for a venv made by `uv venv`, which has none.
+install_editable() {
+    if "$VENV_PY" -m pip --version >/dev/null 2>&1; then
+        "$VENV_PY" -m pip install -e "$1"
+    elif command -v uv >/dev/null 2>&1; then
+        uv pip install --python "$VENV_PY" -e "$1"
+    else
+        echo "error: .venv has no pip, and uv is not on PATH, so nothing can be installed into it." >&2
+        echo "       Run '$VENV_PY -m ensurepip', or remove .venv and re-run." >&2
+        exit 1
+    fi
+}
+
+if has_dist comack; then
     echo "== comack already installed in .venv — skipping (light core)"
 else
     echo "== Installing the light core (pip install -e .)"
-    "$VENV_PY" -m pip install -e .
+    install_editable .
 fi
 if [ "$SETUP_AI" -eq 1 ]; then
-    # faster-whisper is distinctive to the local-inference extra; pip show is
-    # an offline proxy for "the heavy group is in".
-    if "$VENV_PY" -m pip show faster-whisper >/dev/null 2>&1; then
+    # faster-whisper is distinctive to the local-inference extra: an offline
+    # proxy for "the heavy group is in".
+    if has_dist faster-whisper; then
         echo "== local-inference extra already installed — skipping"
     else
         echo "== Installing the local-inference extra (torch, diffusers, faster-whisper)"
-        "$VENV_PY" -m pip install -e '.[local-inference]'
+        install_editable '.[local-inference]'
     fi
 fi
 if [ "$SETUP_DEV" -eq 1 ]; then
     # pytest-timeout is distinctive to the dev extra.
-    if "$VENV_PY" -m pip show pytest-timeout >/dev/null 2>&1; then
+    if has_dist pytest-timeout; then
         echo "== dev extra already installed — skipping"
     else
         echo "== Installing the dev extra (pytest, coverage, ruff)"
-        "$VENV_PY" -m pip install -e '.[dev]'
+        install_editable '.[dev]'
     fi
 fi
 
@@ -172,14 +190,17 @@ fi
 echo "== Rendered systemd unit: $ROOT/$RENDERED (user: ${RUN_USER}, workdir: $ROOT)"
 
 UNIT_DST="/etc/systemd/system/comack.service"
+UNIT_INSTALLED=0
 if [ "$SETUP_SYSTEMD" -eq 0 ]; then
     echo "== --no-systemd: unit rendered, not installed. To install it later:"
     echo "     sudo cp $ROOT/$RENDERED $UNIT_DST && sudo systemctl daemon-reload"
 elif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     if [ -f "$UNIT_DST" ] && cmp -s "$RENDERED" "$UNIT_DST"; then
         echo "== systemd unit already installed and current — skipping"
+        UNIT_INSTALLED=1
     elif as_root install -m 644 "$RENDERED" "$UNIT_DST" && as_root systemctl daemon-reload; then
         echo "== Installed $UNIT_DST"
+        UNIT_INSTALLED=1
         echo "   Start it with: sudo systemctl enable --now comack"
     else
         echo "   Could not install the unit (no passwordless root?) — copy it manually:"
@@ -245,8 +266,12 @@ fi
 echo
 echo "Setup complete."
 echo "Next steps:"
-echo "  1. Start the server:  sudo systemctl enable --now comack   (systemd)"
-echo "                        — or —  ./run_server.sh   (venv, foreground)"
+if [ "$UNIT_INSTALLED" -eq 1 ]; then
+    echo "  1. Start the server:  sudo systemctl enable --now comack   (systemd)"
+    echo "                        — or —  ./run_server.sh   (venv, foreground)"
+else
+    echo "  1. Start the server:  ./run_server.sh   (venv, foreground)"
+fi
 echo "                        — or —  docker compose up -d --build"
 echo "                        — or —  ./scripts/demo.sh   (offline demo, no setup needed)"
 echo "  2. Open the dashboard: http://localhost:${DASH_PORT}/"
