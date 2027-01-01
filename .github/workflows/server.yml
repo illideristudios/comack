@@ -2,9 +2,9 @@ name: server
 
 on:
   push:
-    paths: ["server/**", "simulator/**", "tests/**", "pyproject.toml", "requirements.txt", ".github/workflows/server.yml"]
+    paths: ["server/**", "simulator/**", "tests/**", "docs/**", "scripts/**", "presets/**", "*.md", "*.sh", "Dockerfile", ".dockerignore", "docker-compose.yml", "comack.service", ".env.example", "package.json", "pyproject.toml", "requirements.txt", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["server/**", "simulator/**", "tests/**", "pyproject.toml", "requirements.txt", ".github/workflows/server.yml"]
+    paths: ["server/**", "simulator/**", "tests/**", "docs/**", "scripts/**", "presets/**", "*.md", "*.sh", "Dockerfile", ".dockerignore", "docker-compose.yml", "comack.service", ".env.example", "package.json", "pyproject.toml", "requirements.txt", ".github/workflows/server.yml"]
 
 jobs:
   test:
@@ -17,6 +17,12 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: pyproject.toml
+      # Node runs the wizard's merge tests (driven from pytest) and the JS suite.
+      # The JS tests need Node >= 20.4 (mock timers in node:test); package.json
+      # declares the same floor under "engines".
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install light core + dev tools
         # Deliberately NOT the local-inference extra: torch/diffusers/
         # faster-whisper never enter CI. Heavy deps are imported lazily
@@ -24,5 +30,23 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Ruff
         run: ruff check .
+      - name: Shell scripts parse
+        run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+      - name: Board-detect self-test
+        run: scripts/detect-reterminal-board.sh --self-test
       - name: Pytest
-        run: pytest -q
+        # The timeout and coverage flags live here, not in pyproject addopts,
+        # so a contributor venv without the plugins can still run bare `pytest`.
+        run: pytest -q --timeout=120 --cov --cov-report=term-missing --cov-report=xml
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore
+      - name: JavaScript tests
+        # `npm test` passes a shell-expanded file list, not the bare directory:
+        # Node 22 and later take positional arguments as glob patterns and
+        # would try to execute the directory itself.
+        run: npm test

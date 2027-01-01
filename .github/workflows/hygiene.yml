@@ -17,7 +17,8 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install pytest
-        # The guard module is stdlib-only apart from pytest itself.
+        # The guard module is stdlib-only apart from pytest itself; the shared
+        # conftest.py is not, so the run below skips it.
         run: pip install pytest
       - name: Repo-hygiene guard
-        run: pytest tests/test_repo_hygiene.py -q
+        run: pytest tests/test_repo_hygiene.py -q --noconftest

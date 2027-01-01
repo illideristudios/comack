@@ -11,6 +11,8 @@ validate what the user typed before anything is saved; empty bodies test the
 current configuration.
 """
 import logging
+import os
+import traceback
 from pathlib import Path
 from typing import Any, Dict
 
@@ -19,13 +21,18 @@ from fastapi import APIRouter, Body
 
 from server import llm
 from server.config import settings
-from server.config_api import MASKED
+from server.redaction import MASKED, mask_url_credentials
 
 logger = logging.getLogger("comack.config_test")
 
 router = APIRouter(prefix="/api/config/test")
 
 PROBE_TIMEOUT_S = 5.0
+
+# What "the endpoint could not be reached" looks like: transport/protocol
+# failures, socket errors and URLs httpx cannot parse. Anything else raised
+# inside a probe is a bug in the probe and is reported as such (_internal_error).
+UNREACHABLE_ERRORS = (httpx.HTTPError, httpx.InvalidURL, OSError)
 
 # Per-request override keys and the settings fields they shadow, so a probe
 # either uses what was typed in the UI or the current configuration.
@@ -63,9 +70,23 @@ def _import_faster_whisper():
     return faster_whisper
 
 
+def _hub_cache_dir() -> Path:
+    """Where huggingface_hub caches models, by its own rules: HF_HUB_CACHE, else
+    HF_HOME/hub, else XDG_CACHE_HOME/huggingface/hub, else ~/.cache/huggingface/hub."""
+    def from_env(name: str) -> Path | None:
+        raw = os.environ.get(name, "").strip()
+        return Path(raw).expanduser() if raw else None
+
+    if hub := from_env("HF_HUB_CACHE"):
+        return hub
+    if home := from_env("HF_HOME"):
+        return home / "hub"
+    return (from_env("XDG_CACHE_HOME") or Path.home() / ".cache") / "huggingface" / "hub"
+
+
 def _model_cache_dirs(size: str) -> list[Path]:
     """Cached faster-whisper model dirs for `size`, without any network call."""
-    cache = Path.home() / ".cache" / "huggingface" / "hub"
+    cache = _hub_cache_dir()
     if not cache.exists():
         return []
     return sorted(cache.glob(f"models--*faster-whisper-{size}"))
@@ -91,10 +112,42 @@ def _find(resp: httpx.Response, result: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def _unreachable(result: Dict[str, Any], error: Exception) -> Dict[str, Any]:
+def _unreachable(result: Dict[str, Any], error: Exception, secret: str = "") -> Dict[str, Any]:
+    """`secret` (the API key in play) is blanked out: a transport error can
+    quote the header it refused, and the key may be a saved one shown masked."""
     result["detail"]["reachable"] = False
-    result["detail"]["error"] = repr(error)
+    result["detail"]["error"] = llm.redacted(repr(error), secret)
     result["message"] = "Could not reach the endpoint."
+    return result
+
+
+def _internal_error(result: Dict[str, Any], error: Exception, secret: str = "") -> Dict[str, Any]:
+    """A probe never answers 500, but a programming error must not pass for a
+    dead endpoint either: log it and report it under its own key. `secret`
+    (the API key in play) is blanked out of both, and the stack is logged
+    frame by frame because a formatted exception repeats its message."""
+    described = llm.redacted(repr(error), secret)
+    stack = llm.redacted("".join(traceback.format_tb(error.__traceback__)), secret)
+    logger.error("Connection probe failed internally: %s\n%s", described, stack)
+    result["ok"] = False
+    result["detail"]["internal_error"] = described
+    result["message"] = "The connection test itself failed (a server-side error, not your endpoint); see the server log."
+    return result
+
+
+_unsendable_position = llm.unsendable_position  # the rule llm.bearer_headers enforces
+
+
+def _invalid_api_key(result: Dict[str, Any], setting: str, position: int) -> Dict[str, Any]:
+    """The key as typed (or saved) is the problem: say which field and where,
+    without repeating any of it, and without going near the network or the log."""
+    result["ok"] = False
+    result["detail"]["invalid_field"] = "api_key"
+    result["detail"]["setting"] = setting
+    result["detail"]["position"] = position
+    result["message"] = (
+        f"The API key ({setting}) cannot be sent: character {position} is not plain printable ASCII "
+        "(often a stray symbol or line break from copy-paste). Paste the key again.")
     return result
 
 
@@ -107,13 +160,16 @@ async def test_llm(overrides: Dict[str, Any] = Body(default={})):
     api_key = resolved.get("api_key", "").strip()
     # The settings UI shows MASKED for a saved key — probe with the real one.
     if api_key == MASKED:
-        api_key = settings.LLM_API_KEY
-    result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"url": url, "model": model}}
+        api_key = settings.LLM_API_KEY.strip()  # as llm.auth_headers sends it
+    result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"url": mask_url_credentials(url), "model": model}}
     if not url:
         result["message"] = "No LLM endpoint configured — story mining is disabled until one is set."
         result["detail"]["configured"] = False
         return result
     result["detail"]["configured"] = True
+    bad_position = _unsendable_position(api_key)
+    if bad_position is not None:
+        return _invalid_api_key(result, LLM_OVERRIDES["api_key"], bad_position)
     try:
         # Same Bearer shape as complete_json / OpenRouter; empty key = no header.
         resp = await _http_get(llm.api_url(url, "models"), llm.auth_headers(api_key, base_url=url))
@@ -126,8 +182,10 @@ async def test_llm(overrides: Dict[str, Any] = Body(default={})):
                 result["message"] = f"Reachable; model '{model}' is available."
             else:  # llama.cpp-style servers ignore the model name, so warn rather than fail
                 result["detail"]["note"] = "Model not in the endpoint's list — servers like llama.cpp ignore the name; verify it."
+    except UNREACHABLE_ERRORS as error:
+        result = _unreachable(result, error, api_key)
     except Exception as error:
-        result = _unreachable(result, error)
+        result = _internal_error(result, error, api_key)
     return result
 
 
@@ -161,17 +219,22 @@ async def test_image(overrides: Dict[str, Any] = Body(default={})):
     url = resolved["url"].strip()
     api_key = resolved.get("api_key", "").strip()
     if api_key == MASKED:
-        api_key = settings.FLUX_API_KEY
+        api_key = settings.FLUX_API_KEY.strip()  # as the renderer sends it
     if url:
-        result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"mode": "external", "url": url}}
+        result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"mode": "external", "url": mask_url_credentials(url)}}
+        bad_position = _unsendable_position(api_key)
+        if bad_position is not None:
+            return _invalid_api_key(result, IMAGE_OVERRIDES["api_key"], bad_position)
         probe_url = llm.api_url(url, "models")
         try:
             # Bearer when a key is typed or already saved; never a paid generation.
-            headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+            headers = llm.bearer_headers(api_key) or None
             resp = await _http_get(probe_url, headers)
             return _find(resp, result)
+        except UNREACHABLE_ERRORS as error:
+            return _unreachable(result, error, api_key)
         except Exception as error:
-            return _unreachable(result, error)
+            return _internal_error(result, error, api_key)
     result = {"ok": False, "message": "", "detail": {}}
     try:
         detail = _local_image_detail()

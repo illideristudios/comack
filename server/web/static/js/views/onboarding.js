@@ -5,8 +5,9 @@
  * ONBOARDED=true; apply/restart statuses are shown per field before finishing.
  * The confirm step is deliberately unmistakable: this appliance listens to a room.
  */
+import { ariaPressed } from '../a11y.js';
 import { apiJson, ApiError, isMasked } from '../api.js';
-import { el } from '../dom.js';
+import { el, labelFor, uid } from '../dom.js';
 
 const INPUT = 'bg-gray-900 border border-gray-700 rounded px-3 py-2 text-sm text-white w-full focus:outline-none focus:border-indigo-500';
 const WHISPER_SIZES = ['tiny.en', 'base.en', 'small.en', 'medium.en'];
@@ -27,6 +28,9 @@ const IMAGE_KEYS = ['FLUX_MODEL_ID', 'FLUX_DEVICE', 'FLUX_INFERENCE_STEPS', 'FLU
 // scrubbed out so Finish never persists them into .env.
 const TYPED_LLM_KEYS = ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY'];
 
+/** Whatever a field holds (unset, number, string) as a trimmed string. */
+const trimmed = (value) => String(value ?? '').trim();
+
 export function isPlaceholderValue(value) {
   return typeof value === 'string' && /\byour[-_]/i.test(value);
 }
@@ -43,7 +47,7 @@ export function scrubPresetValues(values) {
 export function nonEmptyImageOverrides(state) {
   const out = {};
   for (const k of IMAGE_KEYS) {
-    const v = String(state[k] ?? '').trim();
+    const v = trimmed(state[k]);
     if (v !== '' && !isPlaceholderValue(v)) out[k] = v;
   }
   return out;
@@ -52,14 +56,14 @@ export function nonEmptyImageOverrides(state) {
 export function buildFinishUpdates(state) {
   const updates = {
     ...(state.preset ? { ...scrubPresetValues(state.presetValues), ...nonEmptyImageOverrides(state) } : {}),
-    LLM_URL: state.LLM_URL.trim(),
-    LLM_MODEL: state.LLM_MODEL.trim(),
-    LLM_API_KEY: state.LLM_API_KEY.trim(),
+    LLM_URL: trimmed(state.LLM_URL),
+    LLM_MODEL: trimmed(state.LLM_MODEL),
+    LLM_API_KEY: trimmed(state.LLM_API_KEY),
     // Image API fields are first-class like Story LLM — not gated on a preset.
-    FLUX_API_URL: state.FLUX_API_URL.trim(),
-    FLUX_API_MODEL: state.FLUX_API_MODEL.trim(),
-    FLUX_API_KEY: state.FLUX_API_KEY.trim(),
-    WHISPER_MODEL_SIZE: state.WHISPER_MODEL_SIZE,
+    FLUX_API_URL: trimmed(state.FLUX_API_URL),
+    FLUX_API_MODEL: trimmed(state.FLUX_API_MODEL),
+    FLUX_API_KEY: trimmed(state.FLUX_API_KEY),
+    WHISPER_MODEL_SIZE: state.WHISPER_MODEL_SIZE ?? 'base.en',
     ONBOARDED: true,
   };
   for (const key of ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY', 'FLUX_API_URL', 'FLUX_API_KEY']) {
@@ -68,48 +72,72 @@ export function buildFinishUpdates(state) {
   return updates;
 }
 
-export function initOnboarding(config, { onComplete }) {
-  const root = document.getElementById('onboarding-root');
-  const state = {
-    LLM_URL: config.values.LLM_URL ?? '',
-    LLM_MODEL: config.values.LLM_MODEL ?? '',
+/** The wizard's starting state: every key buildFinishUpdates reads, prefilled from saved config. */
+export function initialState(config) {
+  const values = config?.values ?? {};
+  return {
+    LLM_URL: values.LLM_URL ?? '',
+    LLM_MODEL: values.LLM_MODEL ?? '',
     // LLM_API_KEY / FLUX_API_KEY arrive masked when already set;
     // buildFinishUpdates drops the echo so stored keys are never clobbered.
-    LLM_API_KEY: config.values.LLM_API_KEY ?? '',
-    WHISPER_MODEL_SIZE: config.values.WHISPER_MODEL_SIZE ?? 'base.en',
-    FLUX_API_KEY: config.values.FLUX_API_KEY ?? '',
-    FLUX_API_MODEL: config.values.FLUX_API_MODEL ?? '',
+    LLM_API_KEY: values.LLM_API_KEY ?? '',
+    WHISPER_MODEL_SIZE: values.WHISPER_MODEL_SIZE ?? 'base.en',
+    // Prefilled like LLM_URL so an image endpoint already in .env shows up.
+    FLUX_API_URL: values.FLUX_API_URL ?? '',
+    FLUX_API_KEY: values.FLUX_API_KEY ?? '',
+    FLUX_API_MODEL: values.FLUX_API_MODEL ?? '',
     preset: null,
     presetValues: {},      // values the chosen preset would set
     consent: false,
     ...Object.fromEntries(IMAGE_KEYS.map((k) => [k, ''])),
   };
+}
+
+export function initOnboarding(config, { onComplete }) {
+  const root = document.getElementById('onboarding-root');
+  const state = initialState(config);
   let presetsCache = null;
   let step = 0;
 
   const STEPS = ['Welcome', 'Story LLM', 'Speech-to-text', 'Images', 'Consent', 'Finish'];
-  const body = el('div', { class: 'min-h-0' });
+  // The one scroll area of the wizard: the step (heading included) scrolls
+  // here, the title row and the Back/Next row stay put.
+  const body = el('div', { class: 'flex-1 min-h-0 overflow-y-auto pr-1' });
   const dots = el('div', { class: 'flex items-center justify-center gap-1.5' });
-  const backBtn = el('button', { class: 'text-sm mono px-4 py-2 rounded-md border border-gray-700 text-gray-400 hover:border-gray-500' }, 'Back');
-  const nextBtn = el('button', { class: 'text-sm mono px-5 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-bold' }, 'Next');
+  const backBtn = el('button', { type: 'button', class: 'text-sm mono px-4 py-2 rounded-md border border-gray-700 text-gray-400 hover:border-gray-500' }, 'Back');
+  const nextBtn = el('button', { type: 'button', class: 'text-sm mono px-5 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-bold' }, 'Next');
+  // Save failures show here: the summary box only exists on the last step.
+  const finishError = el('p', { class: 'hidden text-sm text-red-400', role: 'alert' });
   backBtn.addEventListener('click', () => { if (step > 0) { step -= 1; render(); } });
   nextBtn.addEventListener('click', next);
 
   const shell = el('div', { class: 'fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4' },
-    el('div', { class: 'bg-[var(--ink-2,#26211c)] border border-[var(--line,#3d362e)] rounded-2xl w-full max-w-2xl h-[40rem] max-h-[90vh] flex flex-col p-6 space-y-4 shadow-2xl' },
+    // Phones: as tall as the step needs, never taller than the screen. From
+    // sm up: the fixed 40rem card, so steps do not jump in height.
+    el('div', { class: 'bg-[var(--ink-2,#26211c)] border border-[var(--line,#3d362e)] rounded-2xl w-full max-w-2xl max-h-[calc(100dvh-2rem)] sm:h-[40rem] sm:max-h-[90vh] flex flex-col p-4 sm:p-6 space-y-4 shadow-2xl' },
       el('div', { class: 'flex items-center justify-between' },
         el('div', { class: 'flex items-center gap-2' },
           el('span', { class: 'text-lg font-bold tracking-tight text-indigo-300' }, 'Comack setup')),
         dots),
       body,
+      finishError,
       el('div', { class: 'flex items-center justify-between pt-2 border-t border-gray-800' },
         backBtn, nextBtn)));
   root.replaceChildren(shell);
 
+  /** The caption for a field: its name and, optionally, a hint. field() ties both to the control. */
   function label(text, hint) {
-    return el('label', { class: 'block' },
-      el('span', { class: 'text-xs mono font-bold text-indigo-300' }, text),
-      hint ? el('span', { class: 'text-[11px] text-gray-500 ml-2' }, hint) : null);
+    return { text, hint };
+  }
+
+  /** A captioned control: <label for> names it, the hint describes it. */
+  function field(caption, control) {
+    const hint = caption.hint ? el('span', { id: uid('hint'), class: 'text-[11px] text-gray-500 ml-2' }, caption.hint) : null;
+    if (hint) control.setAttribute('aria-describedby', hint.id);
+    return [
+      el('div', {}, labelFor(control, caption.text, { class: 'text-xs mono font-bold text-indigo-300' }), hint),
+      control,
+    ];
   }
 
   function boundInput(key, { type = 'text', placeholder = '', autocomplete = 'off' } = {}) {
@@ -144,16 +172,18 @@ export function initOnboarding(config, { onComplete }) {
   }
 
   const probeBtn = (kind, overrides, box) => el('button', {
+    type: 'button',
     class: 'text-xs mono px-3 py-2 rounded-md border border-gray-700 hover:border-indigo-500 hover:text-indigo-300 text-gray-400 whitespace-nowrap',
     onclick: () => probe(kind, overrides(), box),
   }, 'Test');
 
   function card({ title, subtitle, children }) {
-    return el('div', { class: 'space-y-4 h-full flex flex-col' },
+    return el('div', { class: 'space-y-4' },
       el('div', { class: 'space-y-1' },
-        el('h2', { class: 'text-xl font-bold text-white' }, title),
+        // Focus lands here when the step changes (render), so it is announced.
+        el('h2', { class: 'text-xl font-bold text-white', tabindex: '-1', 'data-step-heading': '' }, title),
         subtitle ? el('p', { class: 'text-sm text-gray-400' }, subtitle) : null),
-      el('div', { class: 'space-y-4 overflow-y-auto pr-1 flex-1' }, children));
+      el('div', { class: 'space-y-4' }, children));
   }
 
   // ── steps ─────────────────────────────────────────────────────────────
@@ -163,7 +193,7 @@ export function initOnboarding(config, { onComplete }) {
       subtitle: 'A quick once-through setup. You can change anything later in Settings.',
       children: [
         el('div', { class: 'bg-indigo-950/40 border border-indigo-900 rounded-xl p-4 text-sm text-indigo-200 space-y-2 leading-relaxed' },
-          el('p', {}, 'Comack listens in your room, keeps only privacy-scrambled notes, and turns them into a comic on the e-paper display.'),
+          el('p', {}, 'Comack listens in your room, stores partly scrambled notes of what it hears, and has the LLM you choose turn them into a comic on the e-paper display.'),
           el('p', { class: 'text-indigo-300' }, 'Next: pick how stories and pictures get made, choose a speech model, and confirm you are okay with capture.')),
         el('div', { class: 'grid grid-cols-3 gap-2 text-center text-xs text-gray-400' },
           ...[['Story', 'Writes each issue'], ['Speech', 'Hears the room'], ['Art', 'Draws the panels']].map(([title, text]) =>
@@ -179,16 +209,16 @@ export function initOnboarding(config, { onComplete }) {
       title: 'Story LLM',
       subtitle: 'Any OpenAI-compatible chat endpoint (llama.cpp, vLLM, Ollama, hosted APIs\u2026). Leave empty to skip story mining.',
       children: [
-        label('API URL', 'LLM_URL — base URL ending in /v1 when the host serves that way'),
-        boundInput('LLM_URL', { placeholder: 'http://localhost:8080/v1' }),
-        label('Model', 'LLM_MODEL — whatever the endpoint expects (some local servers ignore it)'),
-        boundInput('LLM_MODEL', { placeholder: 'model-id' }),
-        label('API key', 'LLM_API_KEY — Bearer token when the endpoint authenticates; blank for local'),
-        boundInput('LLM_API_KEY', {
-          type: 'password',
-          placeholder: 'blank if the endpoint does not require auth',
-          autocomplete: 'new-password',
-        }),
+        ...field(label('API URL', 'LLM_URL — base URL ending in /v1 when the host serves that way'),
+          boundInput('LLM_URL', { placeholder: 'http://localhost:8080/v1' })),
+        ...field(label('Model', 'LLM_MODEL — whatever the endpoint expects (some local servers ignore it)'),
+          boundInput('LLM_MODEL', { placeholder: 'model-id' })),
+        ...field(label('API key', 'LLM_API_KEY — Bearer token when the endpoint authenticates; blank for local'),
+          boundInput('LLM_API_KEY', {
+            type: 'password',
+            placeholder: 'blank if the endpoint does not require auth',
+            autocomplete: 'new-password',
+          })),
         el('div', { class: 'flex items-start gap-2' },
           probeBtn('llm', () => ({
             url: state.LLM_URL, model: state.LLM_MODEL, api_key: state.LLM_API_KEY,
@@ -199,11 +229,14 @@ export function initOnboarding(config, { onComplete }) {
 
   function stepWhisper() {
     const box = probeResultBox();
-    const choices = el('div', { class: 'grid grid-cols-4 gap-2' },
+    const choices = el('div', { class: 'grid grid-cols-2 sm:grid-cols-4 gap-2', role: 'group', 'aria-label': 'Whisper model size' },
       ...WHISPER_SIZES.map((size) => {
         const selected = state.WHISPER_MODEL_SIZE === size;
         const short = size.replace('.en', '');
         return el('button', {
+          type: 'button',
+          'aria-pressed': ariaPressed(selected),
+          'data-choice': `whisper:${size}`,
           class: `border rounded-lg p-2.5 text-center transition ${selected
             ? 'border-indigo-500 bg-indigo-950/40 text-indigo-200'
             : 'border-gray-800 bg-gray-900/40 text-gray-400 hover:border-gray-600'}`,
@@ -250,16 +283,16 @@ export function initOnboarding(config, { onComplete }) {
   function stepImages() {
     const box = probeResultBox();
     const children = [
-      label('API URL', 'FLUX_API_URL — OpenAI-compatible image endpoint (/v1/images/generations). Empty = render locally.'),
-      boundInput('FLUX_API_URL', { placeholder: 'http://localhost:8000/v1' }),
-      label('Model', 'FLUX_API_MODEL — whatever the endpoint expects (empty = provider default)'),
-      boundInput('FLUX_API_MODEL', { placeholder: 'model-id' }),
-      label('API key', 'FLUX_API_KEY — Bearer token when the endpoint authenticates; blank for local'),
-      boundInput('FLUX_API_KEY', {
-        type: 'password',
-        placeholder: 'blank if the endpoint does not require auth',
-        autocomplete: 'new-password',
-      }),
+      ...field(label('API URL', 'FLUX_API_URL — OpenAI-compatible image endpoint (/v1/images/generations). Empty = render locally.'),
+        boundInput('FLUX_API_URL', { placeholder: 'http://localhost:8000/v1' })),
+      ...field(label('Model', 'FLUX_API_MODEL — whatever the endpoint expects (empty = provider default)'),
+        boundInput('FLUX_API_MODEL', { placeholder: 'model-id' })),
+      ...field(label('API key', 'FLUX_API_KEY — Bearer token when the endpoint authenticates; blank for local'),
+        boundInput('FLUX_API_KEY', {
+          type: 'password',
+          placeholder: 'blank if the endpoint does not require auth',
+          autocomplete: 'new-password',
+        })),
       el('div', { class: 'flex items-start gap-2' },
         probeBtn('image', () => ({
           url: state.FLUX_API_URL,
@@ -267,9 +300,11 @@ export function initOnboarding(config, { onComplete }) {
         }), box), box),
       el('p', { class: 'text-[11px] text-gray-500 pt-2' },
         'Optional: prefill local rendering knobs (only used when API URL is empty).'),
-      el('div', { class: 'grid grid-cols-2 gap-2' },
+      el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-2', role: 'group', 'aria-label': 'Local rendering preset' },
         ...PRESETS.map(({ key, name, blurb }) => el('button', {
           type: 'button',
+          'aria-pressed': ariaPressed(state.preset === key),
+          'data-choice': `preset:${key}`,
           class: `border rounded-lg p-3 text-left space-y-1 transition ${state.preset === key
             ? 'border-indigo-500 bg-indigo-950/40'
             : 'border-gray-800 bg-gray-900/40 hover:border-gray-600'}`,
@@ -284,16 +319,16 @@ export function initOnboarding(config, { onComplete }) {
 
     if (state.preset) {
       children.push(
-        el('div', { class: 'grid grid-cols-2 gap-3' },
-          el('div', {}, label('Local model', 'FLUX_MODEL_ID'),
-            boundInput('FLUX_MODEL_ID', { placeholder: 'stabilityai/sd-turbo' })),
-          el('div', {}, label('Device', 'FLUX_DEVICE'),
-            boundInput('FLUX_DEVICE', { placeholder: 'cuda' }))),
-        el('div', { class: 'grid grid-cols-2 gap-3' },
-          el('div', {}, label('Steps', 'FLUX_INFERENCE_STEPS'),
-            boundInput('FLUX_INFERENCE_STEPS', { type: 'number' })),
-          el('div', {}, label('Min free VRAM (GB)', 'FLUX_MIN_FREE_VRAM_GB'),
-            boundInput('FLUX_MIN_FREE_VRAM_GB', { type: 'number' }))));
+        el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' },
+          el('div', {}, field(label('Local model', 'FLUX_MODEL_ID'),
+            boundInput('FLUX_MODEL_ID', { placeholder: 'stabilityai/sd-turbo' }))),
+          el('div', {}, field(label('Device', 'FLUX_DEVICE'),
+            boundInput('FLUX_DEVICE', { placeholder: 'cuda' })))),
+        el('div', { class: 'grid grid-cols-1 sm:grid-cols-2 gap-3' },
+          el('div', {}, field(label('Steps', 'FLUX_INFERENCE_STEPS'),
+            boundInput('FLUX_INFERENCE_STEPS', { type: 'number' }))),
+          el('div', {}, field(label('Min free VRAM (GB)', 'FLUX_MIN_FREE_VRAM_GB'),
+            boundInput('FLUX_MIN_FREE_VRAM_GB', { type: 'number' })))));
     }
 
     return card({
@@ -308,18 +343,23 @@ export function initOnboarding(config, { onComplete }) {
     box.addEventListener('change', () => { state.consent = box.checked; syncFooter(); });
     return card({
       title: 'Consent to capture',
-      subtitle: 'One thing to confirm before the appliance starts.',
+      subtitle: 'Setup does not switch listening on: a device that is connected now is already being heard.',
       children: [
         el('div', { class: 'border-2 border-amber-700 bg-amber-950/30 rounded-xl p-4 space-y-3' },
           el('p', { class: 'text-sm text-amber-200 font-bold' }, '\u{1F508} This device listens to the room.'),
           el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
-            'When sneaky mode is on, audio is continuously voice-activity-detected, transcribed by Whisper on this server, and distilled into comics. Everyone who can be heard in this space should know that. Transcripts and panels are stored locally on this machine.'),
-          el('p', { class: 'text-sm text-gray-400 leading-relaxed' },
-            'In default (non-sneaky) mode nothing is recorded until a secret phrase is spoken. Scrambled transcript text is designed to be implausible to read as fact — but the unscrambled text exists on the server.')),
+            'While a device is connected, speech is detected continuously, held in memory and transcribed on this server: in a batch every few minutes, and about every 10 seconds to listen for a secret phrase. Everyone who can be heard in this space should know that. The audio and the raw transcript are not saved.'),
+          el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
+            'The transcript is scrambled and sent to the LLM you configured, which may be a hosted service. The lines it writes from it are stored on this server and sent to the LLM again to write each comic.'),
+          el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
+            'Scrambling does not make anyone anonymous. By default only some of the words are swapped, so names and facts can survive.'),
+          el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
+            'Sneaky mode only delays when a finished comic is shown, and a secret phrase only makes the display refresh right away. Neither one turns listening on or off.')),
+        // The one label that wraps its control: the whole box is the target.
         el('label', { class: 'flex items-start gap-3 p-4 border border-gray-700 rounded-lg cursor-pointer hover:border-indigo-600' },
           box,
           el('span', { class: 'text-sm text-gray-200' },
-            'I confirm that everyone who can be heard here has been told a Comack appliance is operating, and I want to enable room capture.')),
+            'I confirm that everyone who can be heard here has been told a Comack appliance is operating, and I agree to room capture whenever a device is connected.')),
       ],
     });
   }
@@ -338,9 +378,9 @@ export function initOnboarding(config, { onComplete }) {
   }
 
   function keyStatus(value) {
-    const trimmed = String(value ?? '').trim();
-    if (!trimmed) return '(empty)';
-    return isMasked(trimmed) ? '(saved)' : '(set)';
+    const text = trimmed(value);
+    if (!text) return '(empty)';
+    return isMasked(text) ? '(saved)' : '(set)';
   }
 
   function summary() {
@@ -351,11 +391,11 @@ export function initOnboarding(config, { onComplete }) {
       ? [row(`preset: ${state.preset}`, nonEmptyOverridesRow() || '(image fields only)')]
       : [];
     return [
-      row('Story API URL', state.LLM_URL.trim() || '(empty — mining off)'),
-      row('Story model', state.LLM_MODEL.trim() || '(empty)'),
+      row('Story API URL', trimmed(state.LLM_URL) || '(empty — mining off)'),
+      row('Story model', trimmed(state.LLM_MODEL) || '(empty)'),
       row('Story API key', keyStatus(state.LLM_API_KEY)),
-      row('Image API URL', state.FLUX_API_URL.trim() || '(empty — local render)'),
-      row('Image model', state.FLUX_API_MODEL.trim() || '(empty)'),
+      row('Image API URL', trimmed(state.FLUX_API_URL) || '(empty — local render)'),
+      row('Image model', trimmed(state.FLUX_API_MODEL) || '(empty)'),
       row('Image API key', keyStatus(state.FLUX_API_KEY)),
       row('WHISPER_MODEL_SIZE', state.WHISPER_MODEL_SIZE),
       ...presetRow,
@@ -381,12 +421,31 @@ export function initOnboarding(config, { onComplete }) {
     render();
   }
 
+  /**
+   * Where focus belongs after a render. A new step: its heading, so keyboard
+   * and screen-reader users land at the top of it. The same step redrawn (a
+   * choice button was pressed): the button that replaced the pressed one,
+   * which would otherwise drop focus to <body>.
+   */
+  function restoreFocus(stepChanged, choice) {
+    const target = stepChanged
+      ? body.querySelector('[data-step-heading]')
+      : choice && [...body.querySelectorAll('[data-choice]')].find((b) => b.dataset.choice === choice);
+    if (stepChanged) body.scrollTop = 0;
+    target?.focus();
+  }
+
+  function showFinishError(e) {
+    const err = e instanceof ApiError ? e.errorLines().join(' \u2014 ') : String(e);
+    finishError.textContent = `\u274C Could not save: ${err}`;
+    finishError.classList.remove('hidden');
+  }
+
   async function finish() {
-    const updates = buildFinishUpdates(state);
     nextBtn.disabled = true;
     nextBtn.textContent = 'Saving\u2026';
     try {
-      const body = await apiJson('/api/config', { method: 'PATCH', json: updates });
+      const body = await apiJson('/api/config', { method: 'PATCH', json: buildFinishUpdates(state) });
       step += 1;
       render();
       const summaryBox = document.getElementById('onboarding-summary');
@@ -400,12 +459,17 @@ export function initOnboarding(config, { onComplete }) {
     } catch (e) {
       nextBtn.disabled = false;
       nextBtn.textContent = 'Save & apply';
-      const err = e instanceof ApiError ? e.errorLines().join(' \u2014 ') : String(e);
-      document.getElementById('onboarding-summary')?.replaceChildren(el('p', { class: 'text-sm text-red-400' }, `\u274C ${err}`));
+      showFinishError(e);
     }
   }
 
+  let renderedStep = null;
+
   function render() {
+    const choice = document.activeElement?.dataset?.choice;
+    finishError.classList.add('hidden');
+    dots.setAttribute('role', 'img');
+    dots.setAttribute('aria-label', `Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`);
     dots.replaceChildren(...STEPS.map((name, i) => el('div', {
       class: `h-1.5 rounded-full transition-all ${i === step ? 'w-6 bg-indigo-500' : i < step ? 'w-1.5 bg-indigo-800' : 'w-1.5 bg-gray-700'}`,
       title: name,
@@ -416,6 +480,8 @@ export function initOnboarding(config, { onComplete }) {
       document.getElementById('onboarding-summary')?.replaceChildren(...summary());
     }
     syncFooter();
+    restoreFocus(renderedStep !== null && renderedStep !== step, choice);
+    renderedStep = step;
   }
 
   // Presets feed the Images step; fetched lazily so offline flows still work.

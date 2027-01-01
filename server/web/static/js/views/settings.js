@@ -3,44 +3,13 @@
  * GET/PATCH /api/config. Saves send only changed fields (so masked secrets are
  * never echoed back), and show per-field apply status from the PATCH response.
  * Each backend group gets a read-only connection test (POST /api/config/test/*).
+ * The Generation modules group also shows, from GET /api/plugins, which plugin
+ * each stage is really running and where it comes from.
  */
 import { apiJson, ApiError, isMasked } from '../api.js';
-import { el } from '../dom.js';
-
-// Presentation-only grouping, mirroring the sections in server/config.py.
-// Story LLM sits near the top so URL / model / API key are editable without
-// scrolling past server plumbing.
-const GROUPS = [
-  { id: 'access', title: 'Dashboard & Access', icon: '\u{1F510}', fields: ['ONBOARDED', 'WEB_TOKEN'] },
-  {
-    id: 'llm',
-    title: 'Story LLM',
-    icon: '\u{1F9E0}',
-    blurb: 'Any OpenAI-compatible chat endpoint (llama.cpp, vLLM, Ollama, hosted APIs\u2026). Edit here; Save applies immediately.',
-    fields: ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY', 'MINER_LLM_URL', 'MINER_LLM_MODEL'],
-    test: 'llm',
-  },
-  { id: 'hf', title: 'Hugging Face', icon: '\u{1F917}', fields: ['HF_TOKEN'] },
-  { id: 'whisper', title: 'Speech-to-text (Whisper)', icon: '\u{1F399}', fields: [
-    'WHISPER_MODEL_SIZE', 'WHISPER_DEVICE', 'WHISPER_MIN_AVG_LOGPROB', 'WHISPER_MAX_COMPRESSION', 'WHISPER_MAX_NO_SPEECH'], test: 'whisper' },
-  {
-    id: 'image',
-    title: 'Image generation',
-    icon: '\u{1F3A8}',
-    blurb: 'Any OpenAI-compatible image endpoint (/v1/images/generations). Set API URL for remote-only renders; leave it empty to use the local knobs below.',
-    fields: [
-      'FLUX_API_URL', 'FLUX_API_MODEL', 'FLUX_API_KEY',
-      'FLUX_MODEL_ID', 'FLUX_DEVICE', 'FLUX_INFERENCE_STEPS', 'FLUX_GUIDANCE_SCALE',
-      'FLUX_GGUF_URL', 'FLUX_MIN_FREE_VRAM_GB', 'FLUX_VRAM_WAIT_SECONDS'],
-    test: 'image',
-  },
-  { id: 'cadence', title: 'Comic Cadence & Triggers', icon: '\u{23F1}', fields: [
-    'SNEAKY_SILENCE_SECONDS', 'SECRET_PHRASES', 'COMIC_MIN_MINUTES', 'COMIC_MAX_MINUTES',
-    'DEFAULT_LINES_WANTED', 'PROCESS_INTERVAL_MINUTES'] },
-  { id: 'privacy', title: 'Privacy Scramble', icon: '\u{1F7E4}', fields: ['POS_SCRAMBLE_RATE'] },
-  { id: 'arcs', title: 'Story Arcs', icon: '\u{1F4DA}', fields: ['ARC_MIN_PANELS', 'ARC_MAX_PANELS'] },
-  { id: 'server', title: 'Server', icon: '\u{1F310}', fields: ['HOST', 'PORT'] },
-];
+import { el, labelFor } from '../dom.js';
+import { GROUPS, describeStages, groupFields } from '../settings-groups.js';
+import { onEvent } from '../ws.js';
 
 const FIELD_LABELS = {
   LLM_URL: 'API URL',
@@ -48,6 +17,7 @@ const FIELD_LABELS = {
   LLM_API_KEY: 'API key',
   MINER_LLM_URL: 'Miner URL (optional)',
   MINER_LLM_MODEL: 'Miner model (optional)',
+  MINER_LLM_API_KEY: 'Miner API key (optional)',
   HF_TOKEN: 'Hugging Face token',
   WEB_TOKEN: 'Dashboard token',
   FLUX_API_URL: 'API URL',
@@ -55,6 +25,11 @@ const FIELD_LABELS = {
   FLUX_API_KEY: 'API key',
   FLUX_MODEL_ID: 'Local model id',
   FLUX_DEVICE: 'Device',
+  DEMO_MODE: 'Demo mode',
+  STT_BACKEND: 'Speech-to-text module',
+  MINER_BACKEND: 'Note-mining module',
+  STORY_BACKEND: 'Story-writing module',
+  IMAGE_BACKEND: 'Panel-art module',
 };
 
 const FIELD_PLACEHOLDERS = {
@@ -63,6 +38,7 @@ const FIELD_PLACEHOLDERS = {
   LLM_API_KEY: 'blank if the endpoint does not require auth',
   MINER_LLM_URL: 'empty = same as API URL',
   MINER_LLM_MODEL: 'empty = same as Model; e.g. openai/gpt-oss-20b:free',
+  MINER_LLM_API_KEY: 'blank if the miner endpoint does not require auth',
   HF_TOKEN: 'hf_…',
   FLUX_API_URL: 'http://localhost:8000/v1',
   FLUX_API_MODEL: 'model-id',
@@ -78,6 +54,8 @@ export function initSettings(root, initialConfig) {
   const originals = new Map();    // name -> value as last saved/loaded
   const dirty = new Set();        // names the user touched (kept across reloads)
   const statusChips = new Map();  // name -> apply-status chip element
+  const stageLines = new Map();   // selector name -> "what is running" line
+  let stages = {};                // selector name -> describeStages() entry
 
   const groupsBox = root.querySelector('#settingsGroups');
   const notices = root.querySelector('#settingsNotices');
@@ -119,20 +97,42 @@ export function initSettings(root, initialConfig) {
   }
 
   // ── rendering ─────────────────────────────────────────────────────────
+  // Every control carries its own id and points at its help text, so the
+  // label and the description are tied to it where it is built.
+  const inputId = (name) => `setting-${name}`;
+  const helpId = (name) => `setting-${name}-help`;
+  const stageLineId = (name) => `setting-${name}-running`;
+
+  function describedBy(name) {
+    const ids = [stageLines.has(name) ? stageLineId(name) : null, fields[name].description ? helpId(name) : null];
+    return ids.filter(Boolean).join(' ') || null;
+  }
+
+  // A plugin can be selected but not installed. It still needs an option, or
+  // the browser shows the first choice as if that were the setting.
+  const choiceLabel = (name, choice) => (fields[name].choices.includes(choice) ? choice : `${choice} (not installed)`);
+
+  function enumOptions(name) {
+    const { choices } = fields[name];
+    const value = values[name];
+    return [...(choices.includes(value) ? [] : [value]), ...choices].map(
+      (choice) => el('option', { value: choice, selected: choice === value }, choiceLabel(name, choice)));
+  }
+
   function buildInput(name) {
     const field = fields[name];
     const value = displayValue(field, values[name]);
+    const wiring = { id: inputId(name), 'aria-describedby': describedBy(name) };
     if (field.value_type === 'bool') {
-      return el('input', { type: 'checkbox', checked: value, class: 'w-5 h-5 accent-indigo-500' });
+      return el('input', { ...wiring, type: 'checkbox', checked: value, class: 'w-5 h-5 accent-indigo-500' });
     }
     if (field.value_type === 'enum') {
-      return el('select', { class: INPUT_CLASS },
-        field.choices.map((choice) => el('option', { value: choice, selected: choice === value }, choice)));
+      return el('select', { ...wiring, class: INPUT_CLASS }, enumOptions(name));
     }
     const type = field.secret ? 'password'
       : (field.value_type === 'int' || field.value_type === 'float') ? 'number' : 'text';
     return el('input', {
-      type, value: value ?? '',
+      ...wiring, type, value: value ?? '',
       placeholder: FIELD_PLACEHOLDERS[name] ?? '',
       autocomplete: field.secret ? 'off' : null,
       step: field.value_type === 'float' ? 'any' : field.value_type === 'int' ? '1' : null,
@@ -140,8 +140,55 @@ export function initSettings(root, initialConfig) {
     });
   }
 
+  // ── generation modules: what each selector is really running ──────────
+  const isSelector = (name) => name.endsWith('_BACKEND');
+
+  function stageLine(name) {
+    const line = el('p', { id: stageLineId(name), class: 'text-xs text-gray-300 leading-snug flex items-center gap-2 flex-wrap' });
+    stageLines.set(name, line);
+    return line;
+  }
+
+  function originChip(stage) {
+    return el('span', {
+      class: `text-[11px] mono px-2 py-0.5 rounded-full border ${stage.error
+        ? 'bg-red-950 text-red-300 border-red-800'
+        : stage.thirdParty ? 'bg-amber-950 text-amber-300 border-amber-800'
+        : 'bg-gray-800 text-gray-300 border-gray-700'}`,
+    }, stage.thirdParty ? 'third-party plugin' : stage.origin === 'not installed' ? 'not installed' : 'built-in');
+  }
+
+  function paintStages() {
+    for (const [name, line] of stageLines) {
+      const stage = stages[name];
+      line.replaceChildren(...(stage ? [originChip(stage), el('span', {}, stage.summary)] : []));
+      for (const option of inputs.get(name)?.options ?? []) {
+        option.textContent = stage?.optionLabels[option.value] ?? choiceLabel(name, option.value);
+      }
+    }
+  }
+
+  let pluginsAsked = 0;   // a save and a STAGES_CHECKED event can overlap: the last one asked wins
+
+  /** Ask the server what is running; the header's Demo badge listens too. */
+  async function loadPlugins() {
+    pluginsAsked += 1;
+    const mine = pluginsAsked;
+    try {
+      const plugins = await apiJson('/api/plugins');
+      if (mine !== pluginsAsked) return;
+      stages = describeStages(plugins);
+      window.dispatchEvent(new CustomEvent('plugins-changed', { detail: plugins }));
+    } catch {
+      if (mine !== pluginsAsked) return;
+      stages = {};   // the selectors still work; only the "running" lines go blank
+    }
+    paintStages();
+  }
+
   function fieldRow(name) {
     const field = fields[name];
+    const running = isSelector(name) ? stageLine(name) : null;
     const input = buildInput(name);
     input.addEventListener('input', () => dirty.add(name));
     input.addEventListener('change', () => dirty.add(name));
@@ -154,15 +201,16 @@ export function initSettings(root, initialConfig) {
 
     return el('div', { class: 'border border-gray-800 rounded-lg p-3 space-y-1.5 bg-gray-900/40' },
       el('div', { class: 'flex items-center justify-between gap-2' },
-        el('label', { class: 'text-xs font-bold text-indigo-300' },
-          label,
-          el('span', { class: 'ml-2 mono font-normal text-gray-600' }, name)),
+        labelFor(input, [label, el('span', { class: 'ml-2 mono font-normal text-gray-600' }, name)],
+          { class: 'text-xs font-bold text-indigo-300' }),
         el('div', { class: 'flex items-center gap-2' },
           field.runtime_adjustable ? null
             : el('span', { class: 'text-[10px] mono px-2 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800', title: 'Takes effect when the server restarts' }, 'restart'),
           chip)),
-      field.value_type === 'bool' ? input : el('div', {}, input),
-      el('p', { class: 'text-[11px] text-gray-500 leading-snug' }, field.description ?? ''));
+      // A checkbox stays its drawn size inside a 44px label (css .check-target).
+      field.value_type === 'bool' ? el('label', { class: 'check-target' }, input) : el('div', {}, input),
+      running,
+      el('p', { id: helpId(name), class: 'text-[11px] text-gray-500 leading-snug' }, field.description ?? ''));
   }
 
   function applyPreset(preset) {
@@ -177,10 +225,8 @@ export function initSettings(root, initialConfig) {
   }
 
   function render() {
-    groupsBox.replaceChildren(...GROUPS.map((group) => {
-      const present = group.fields.filter((name) => fields[name]);
-      const extra = Object.keys(fields).filter((name) => !GROUPS.some((g) => g.fields.includes(name)));
-      const all = [...present, ...(group.id === 'other' ? extra : [])];
+    stageLines.clear();
+    groupsBox.replaceChildren(...groupFields(GROUPS, fields).map((group) => {
       return el('div', { class: 'card p-4 space-y-3', 'data-group': group.id },
         el('div', { class: 'flex items-center justify-between gap-2 flex-wrap' },
           el('h3', { class: 'text-sm font-bold text-white' }, `${group.icon} ${group.title}`),
@@ -194,7 +240,7 @@ export function initSettings(root, initialConfig) {
         group.blurb
           ? el('p', { class: 'text-[11px] text-gray-400 leading-snug' }, group.blurb)
           : null,
-        el('div', { class: 'grid grid-cols-1 xl:grid-cols-2 gap-3' }, all.map(fieldRow)),
+        el('div', { class: 'grid grid-cols-1 xl:grid-cols-2 gap-3' }, group.fields.map(fieldRow)),
         group.test ? el('div', { 'data-test-result': '', class: 'hidden' }) : null);
     }));
   }
@@ -278,9 +324,11 @@ export function initSettings(root, initialConfig) {
       if (dirty.has(name)) continue;  // never clobber an edit in progress
       const field = fields[name];
       if (field.value_type === 'bool') input.checked = values[name];
+      else if (field.value_type === 'enum') input.replaceChildren(...enumOptions(name));
       else input.value = displayValue(field, values[name]) ?? '';
       originals.set(name, readValue(input, field));
     }
+    paintStages();   // rebuilt options get their plugin labels back
     return config;
   }
 
@@ -295,7 +343,11 @@ export function initSettings(root, initialConfig) {
       const body = await apiJson('/api/config', { method: 'PATCH', json: updates });
       for (const [name, status] of Object.entries(body.results)) setChip(name, status);
       for (const note of body.notes) addNotice(note);
+      // What was saved is no longer an edit in progress: let the reload take it
+      // as the new baseline, or changing it straight back reads as "no changes".
+      for (const name of Object.keys(body.results)) dirty.delete(name);
       await reloadValues();
+      await loadPlugins();   // a selector or Demo mode change swaps what is running
       if (updates.WEB_TOKEN !== undefined) {
         addNotice('WEB_TOKEN changed: your next click will ask for the new token (stored in this browser).');
       }
@@ -307,5 +359,7 @@ export function initSettings(root, initialConfig) {
 
   root.querySelector('#saveSettings').addEventListener('click', save);
   revealToggle?.addEventListener('change', () => { dirty.clear(); reloadValues(); });
+  onEvent('STAGES_CHECKED', loadPlugins);   // a module can turn out broken after the save was answered
   render();
+  loadPlugins();
 }

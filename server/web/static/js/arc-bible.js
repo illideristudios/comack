@@ -1,8 +1,8 @@
 /**
  * Parse and render an arc's series bible (tone, art style, cast) for curious
  * readers. metadata_json is stored as a JSON string on the wire.
- * Uses inline styles so the same block works on the Tailwind dashboard and
- * the plain reader page.
+ * Styled by css/app.css (.arc-bible*), which both the Tailwind dashboard and
+ * the plain reader page load.
  */
 import { el } from './dom.js';
 
@@ -39,28 +39,17 @@ export function bibleEntries(arc) {
 export function arcBibleDetails(arc, { open = false, summary = 'Series bible' } = {}) {
   const entries = bibleEntries(arc);
   if (!entries.length) return null;
-  const d = el('details', {
-    'data-arc-bible': String(arc.id ?? ''),
-    style: 'margin-top:8px;border:1px solid #3d362e;border-radius:8px;background:rgba(0,0,0,.18)',
-  });
+  const d = el('details', { 'data-arc-bible': String(arc.id ?? ''), class: 'arc-bible' });
   d.open = open;
-  d.append(el('summary', {
-    style: 'cursor:pointer;padding:8px 12px;font-size:12px;font-weight:600;color:#818cf8;user-select:none',
-  }, summary));
-  const body = el('div', { style: 'padding:0 12px 12px;display:flex;flex-direction:column;gap:12px;font-size:13px' });
+  d.append(el('summary', {}, summary));
+  const body = el('div', { class: 'arc-bible-body' });
   for (const { label, value } of entries) {
     const block = el('div', {});
-    block.append(el('div', {
-      style: 'font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#a39a8e;margin-bottom:2px',
-    }, label));
+    block.append(el('div', { class: 'arc-bible-label' }, label));
     if (Array.isArray(value)) {
-      const ul = el('ul', { style: 'margin:0;padding-left:1.1rem;display:flex;flex-direction:column;gap:4px;color:#e8e2d9;line-height:1.45' });
-      for (const c of value) ul.append(el('li', {}, c));
-      block.append(ul);
+      block.append(el('ul', { class: 'arc-bible-value' }, value.map((member) => el('li', {}, member))));
     } else {
-      block.append(el('p', {
-        style: 'margin:0;color:#e8e2d9;line-height:1.5;white-space:pre-wrap',
-      }, value));
+      block.append(el('p', { class: 'arc-bible-value' }, value));
     }
     body.append(block);
   }

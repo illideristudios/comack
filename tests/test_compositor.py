@@ -1,10 +1,18 @@
 import os
 import unittest
 from unittest.mock import patch
+
+import pytest
+
+import server.render.comic_compositor as compositor_module
 from server.layouts import LAYOUTS, resolve_layout
 from server.render.comic_compositor import comic_compositor, fit_cover
 from server.render.flux_generator import flux_generator
 from PIL import Image, ImageDraw
+
+COLOR_BIN_BYTES = 800 * 480 // 2  # Spectra 6: 4 bits per pixel
+# Not a real dither, but not uniform either: slices of it are distinguishable.
+STUB_COLOR_BIN = bytes(range(256)) * (COLOR_BIN_BYTES // 256)
 
 
 def panel(n):
@@ -17,27 +25,57 @@ def panel(n):
     }
 
 
-class TestComicCompositor(unittest.TestCase):
-    def test_every_layout_composes(self):
-        for name, (_, quads) in LAYOUTS.items():
-            with self.subTest(layout=name):
-                script = {"issue_number": 999, "title": "The Quantum Turnip", "layout_type": name,
-                          "panels": [panel(n + 1) for n in range(len(quads))]}
-                png_path, bin_path = comic_compositor.compose_comic(script)
-                with Image.open(png_path) as img:
-                    self.assertEqual(img.size, (800, 480))
-                # EXACTLY 48,000 bytes (800 * 480 / 8)
-                self.assertEqual(os.path.getsize(bin_path), 48000)
-                # Bits must carry the image (1 = white): a mostly-white comic can't pack to all zeros
-                data = bin_path.read_bytes()
-                self.assertGreater(sum(bin(b).count("1") for b in data), 800 * 480 // 2)
-                png_path.unlink()
-                bin_path.unlink()
-                png_path.with_name("issue_0999_color.png").unlink()
-                color_bin = png_path.with_name("issue_0999_color.bin")
-                self.assertEqual(os.path.getsize(color_bin), 192000)  # 4 bits per pixel
-                color_bin.unlink()
+@pytest.fixture(autouse=True)
+def fast_dither(request, monkeypatch):
+    """The pure-Python Spectra 6 dither costs seconds per page and is not the
+    subject of these tests (layout, lettering, file contract are). Tests
+    marked `slow` keep the real one."""
+    if "slow" not in request.keywords:
+        monkeypatch.setattr(compositor_module, "dither_spectra6", lambda page: (page, STUB_COLOR_BIN))
 
+
+@pytest.fixture
+def comics_dir(tmp_path, monkeypatch):
+    """A per-test output directory for the compositor."""
+    monkeypatch.setattr(compositor_module, "COMICS_DIR", tmp_path)
+    return tmp_path
+
+
+def layout_script(name):
+    _, quads = LAYOUTS[name]
+    return {"issue_number": 999, "title": "The Quantum Turnip", "layout_type": name,
+            "panels": [panel(n + 1) for n in range(len(quads))]}
+
+
+def assert_page_contract(png_path, bin_path):
+    with Image.open(png_path) as img:
+        assert img.size == (800, 480)
+    # EXACTLY 48,000 bytes (800 * 480 / 8)
+    assert os.path.getsize(bin_path) == 48000
+    # Bits must carry the image (1 = white): a mostly-white comic can't pack to all zeros
+    data = bin_path.read_bytes()
+    assert sum(bin(b).count("1") for b in data) > 800 * 480 // 2
+    assert png_path.with_name("issue_0999_color.png").exists()
+    assert os.path.getsize(png_path.with_name("issue_0999_color.bin")) == COLOR_BIN_BYTES  # 4 bits per pixel
+
+
+@pytest.mark.parametrize("layout", sorted(LAYOUTS))
+def test_every_layout_composes(layout, comics_dir):
+    png_path, bin_path = comic_compositor.compose_comic(layout_script(layout))
+    assert png_path.parent == comics_dir
+    assert_page_contract(png_path, bin_path)
+
+
+@pytest.mark.slow
+def test_compose_end_to_end_with_the_real_spectra6_dither(comics_dir):
+    png_path, bin_path = comic_compositor.compose_comic(layout_script("two-columns"))
+    assert_page_contract(png_path, bin_path)
+    color_bin = png_path.with_name("issue_0999_color.bin").read_bytes()
+    assert color_bin != STUB_COLOR_BIN
+    assert len(set(color_bin)) > 1  # a lettered page is not one flat colour
+
+
+class TestComicCompositor(unittest.TestCase):
     def test_originals_are_saved(self):
         art = Image.new("RGB", (1024, 480), (200, 30, 30))   # the model's own resolution, in color
         script = {"issue_number": 998, "title": "Red", "layout_type": "two-columns", "panels": [panel(1), panel(2)]}

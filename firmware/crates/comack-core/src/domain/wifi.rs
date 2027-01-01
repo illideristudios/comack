@@ -75,6 +75,25 @@ impl NetworkRotation {
     }
 }
 
+/// How aggressively the Wi-Fi radio may sleep between beacons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerSave {
+    /// Radio always on: lowest latency, highest draw.
+    None,
+    /// Modem sleeps between DTIM beacons while staying associated.
+    MinModem,
+}
+
+/// The power-save mode for a boot: a tailnet (WireGuard) wants low latency
+/// and keeps the radio awake; a LAN-only device lets the modem sleep.
+pub const fn power_save_for(tailnet: bool) -> PowerSave {
+    if tailnet {
+        PowerSave::None
+    } else {
+        PowerSave::MinModem
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::device_config::ConfigError;
@@ -114,6 +133,16 @@ mod tests {
         assert_eq!(rotation.index(), 1);
         assert_eq!(rotation.advance(), &home());
         assert_eq!(rotation.index(), 0);
+    }
+
+    #[test]
+    fn tailnet_keeps_the_radio_awake() {
+        assert_eq!(power_save_for(true), PowerSave::None);
+    }
+
+    #[test]
+    fn lan_only_lets_the_modem_sleep() {
+        assert_eq!(power_save_for(false), PowerSave::MinModem);
     }
 
     #[test]

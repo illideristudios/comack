@@ -8,12 +8,22 @@ Replacements come from the Brown corpus (1M tagged words of real English), so th
 thousands of candidates per part of speech, already correctly inflected.
 """
 import functools
+import hashlib
+import json
+import logging
+import os
 import random
 import re
+import threading
 from collections import Counter
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import nltk
+logger = logging.getLogger("comack.scrambler")
+
+# nltk takes about a second to import, so it is only imported when first needed.
+
+CACHE_FORMAT = 1  # bump when the way pools are built changes
 
 # Brown corpus tag -> Penn tag (the tagger's tagset). NPS (plural proper nouns) is left out:
 # it is tiny and mostly nationalities, including a slur.
@@ -64,15 +74,27 @@ AUXILIARIES = {
 
 
 def _ensure(resource: str, package: str):
+    """Make sure an nltk resource is installed: a one-time download into ~/nltk_data."""
+    import nltk
     try:
         nltk.data.find(resource)
-    except LookupError:  # one-time download into ~/nltk_data
-        nltk.download(package, quiet=True)
+        return
+    except LookupError:
+        pass
+    try:
+        reason = None if nltk.download(package, quiet=True) else "the download failed"
+    except Exception as e:
+        reason = f"{type(e).__name__}: {e}"  # never empty, unlike str(e)
+    if reason:
+        message = (f"The privacy scrambler needs the nltk resource '{resource}', which is not installed "
+                   f"and could not be downloaded ({reason}). With a network connection run "
+                   f"`python -m nltk.downloader {package}`, or point NLTK_DATA at a folder that has it.")
+        logger.error(message)
+        raise RuntimeError(message)
 
 
-@functools.cache
-def pools() -> Dict[str, List[str]]:
-    """Every Brown corpus word used 3+ times, grouped by Penn tag (~19k words, ~2s to build)."""
+def _build_pools() -> Dict[str, List[str]]:
+    """Every Brown corpus word used 3+ times, grouped by Penn tag. Reads the whole corpus."""
     _ensure("corpora/brown", "brown")
     from nltk.corpus import brown
     counts = Counter()
@@ -93,45 +115,111 @@ def pools() -> Dict[str, List[str]]:
     return out
 
 
+def _cache_path() -> Path:
+    """Where the built pools are kept. The name carries a hash of everything that decides
+    their contents, so editing the blocklist or the tag mapping starts a new file."""
+    from server import config
+    rules = [CACHE_FORMAT, sorted(BLOCKLIST), sorted(AUXILIARIES), sorted(BROWN_TO_PENN.items())]
+    key = hashlib.sha256(json.dumps(rules).encode()).hexdigest()[:16]
+    return Path(config.DATA_DIR) / "cache" / f"scrambler_pools_{key}.json"
+
+
+def _read_cache(path: Path) -> Optional[Dict[str, List[str]]]:
+    """The cached pools, or None if the file is missing or is not a pools file."""
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cached, dict) or not cached:
+        return None
+    if not all(isinstance(words, list) and all(isinstance(w, str) for w in words)
+               for words in cached.values()):
+        return None
+    return cached
+
+
+def _write_cache(path: Path, built: Dict[str, List[str]]) -> None:
+    """Best effort: a server that cannot write its cache just rebuilds the pools next start."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (path.parent / ".gitignore").write_text("*\n", encoding="utf-8")
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(built), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        logger.warning(f"Could not cache the scrambler word pools at {path}: {e}")
+
+
+_pools_lock = threading.Lock()
+
+
+@functools.cache
+def _pools_once() -> Dict[str, List[str]]:
+    path = _cache_path()
+    cached = _read_cache(path)
+    if cached is not None:
+        return cached
+    built = _build_pools()
+    _write_cache(path, built)
+    return built
+
+
+def pools() -> Dict[str, List[str]]:
+    """Every Brown corpus word used 3+ times, grouped by Penn tag (~19k words). The first
+    build reads the corpus (~2s, plus importing nltk); it is cached as JSON under the data
+    directory, so later server starts load it in a few milliseconds without nltk.
+    Built once however many threads ask first: the others wait for that build."""
+    with _pools_lock:
+        return _pools_once()
+
+
+pools.cache_clear = _pools_once.cache_clear  # forget the in-memory pools (tests)
+
+
 def _tag(words: List[str]) -> List[Tuple[str, str]]:
     _ensure("taggers/averaged_perceptron_tagger_eng", "averaged_perceptron_tagger_eng")
+    import nltk
     return nltk.pos_tag(words)
 
 
-def _replacement(word: str, tag: str) -> Optional[str]:
+def _replacement(word: str, tag: str, rng=random) -> Optional[str]:
     """A random word with the same part of speech, or None if this word must not be swapped."""
     w = word.lower()
     if "'" in w or w in AUXILIARIES:
         return None
     if tag == "IN":
-        return random.choice(sorted(PREPOSITIONS - {w})) if w in PREPOSITIONS else None
+        return rng.choice(sorted(PREPOSITIONS - {w})) if w in PREPOSITIONS else None
     if tag == "RB" and not w.endswith("ly"):
         return None
     pool = pools().get("VB" if tag == "VBP" else tag)
-    return random.choice(pool) if pool else None
+    return rng.choice(pool) if pool else None
 
 
-def _swap_digits(match: re.Match) -> str:
+def _swap_digits(match: re.Match, rng=random) -> str:
     num = match.group()
     if sum(c.isdigit() for c in num) < 3:
         return num
-    return "".join(random.choice("0123456789".replace(c, "")) if c.isdigit() else c for c in num)
+    return "".join(rng.choice("0123456789".replace(c, "")) if c.isdigit() else c for c in num)
 
 
-def scramble_digits(text: str) -> str:
+def scramble_digits(text: str, rng: Optional[random.Random] = None) -> str:
     """Every digit of every 3+ digit number (phone, house, card numbers) becomes a different
-    random digit. Separators join groups, so 555-1234 and 1,234 count as one number."""
-    return re.sub(r"\d(?:[\d,.\-]*\d)?", _swap_digits, text)
+    random digit. Separators join groups, so 555-1234 and 1,234 count as one number.
+    Pass `rng` for repeatable output; by default the module-level random is used."""
+    rng = random if rng is None else rng
+    return re.sub(r"\d(?:[\d,.\-]*\d)?", lambda match: _swap_digits(match, rng), text)
 
 
-def scramble_text(text: str, scramble_rate: float = 0.10) -> str:
+def scramble_text(text: str, scramble_rate: float = 0.10, rng: Optional[random.Random] = None) -> str:
     """
     Replaces every digit of 3+ digit numbers, then about scramble_rate of all words with
     random words of the same part of speech. Preserves capitalization, punctuation, and spacing.
+    Pass `rng` for repeatable output; by default the module-level random is used.
     """
     if not text or not text.strip():
         return text
-    text = scramble_digits(text)
+    rng = random if rng is None else rng
+    text = scramble_digits(text, rng)
 
     tokens = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)*|[^A-Za-z\s]+|\s+", text)
     word_idx = [i for i, t in enumerate(tokens) if t[0].isalpha()]
@@ -139,13 +227,13 @@ def scramble_text(text: str, scramble_rate: float = 0.10) -> str:
 
     swaps = {}
     for i, (word, tag) in zip(word_idx, tags):
-        sub = _replacement(word, tag)
+        sub = _replacement(word, tag, rng)
         if sub and sub.lower() != word.lower():
             swaps[i] = sub
 
     # Stochastic rounding: exactly scramble_rate of all words on average, even for short sentences.
-    k = min(len(swaps), int(scramble_rate * len(word_idx) + random.random()))
-    for i in random.sample(sorted(swaps), k):
+    k = min(len(swaps), int(scramble_rate * len(word_idx) + rng.random()))
+    for i in rng.sample(sorted(swaps), k):
         sub, orig = swaps[i], tokens[i]
         if orig.isupper() and len(orig) > 1:
             sub = sub.upper()

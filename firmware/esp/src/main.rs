@@ -44,6 +44,8 @@ use comack_core::application::{
     load_with_source, AudioStreamer, ComicViewer, ConfigSource, StreamerConfig, ViewerConfig,
 };
 use comack_core::config::{self, AUDIO_CHUNK_SAMPLES, AUDIO_SAMPLE_RATE_HZ, AUDIO_WS_PATH};
+use comack_core::domain::device_config::has_tailscale_key;
+use comack_core::domain::wifi::power_save_for;
 use comack_core::domain::{DeviceConfig, Frame, FRAME_BYTES};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::cpu::Core;
@@ -177,13 +179,8 @@ fn main() -> Result<()> {
     // Front buttons; falling-edge interrupts latch presses that arrive
     // while the viewer's loop is blocked (see InterruptButtons).
     let [forward, back, trigger] = button_pins;
-    let mut buttons = InterruptButtons::new(
-        Arc::new(PressLatch::new()),
-        forward,
-        back,
-        trigger,
-    )
-    .context("buttons")?;
+    let mut buttons = InterruptButtons::new(Arc::new(PressLatch::new()), forward, back, trigger)
+        .context("buttons")?;
     // Onboard LED, inverted logic: LOW means on (Seeed board wiki).
     let led = InvertedLed::new(PinDriver::output(pins.gpio6)?);
 
@@ -211,7 +208,9 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow::anyhow!("wifi connecting screen: {e:?}"))?;
     }
 
-    let online = wifi::supervise_networks(wifi, config.networks.clone())?;
+    // Modem sleep only without a tailnet: WireGuard wants low latency.
+    let power_save = power_save_for(has_tailscale_key(config.tailscale_auth_key.as_str()));
+    let online = wifi::supervise_networks(wifi, config.networks.clone(), power_save)?;
     wait_for_wifi(
         &online,
         &primary_ssid,
@@ -256,10 +255,7 @@ fn main() -> Result<()> {
             &setup_hold,
         )?;
     } else {
-        info!(
-            "Starting Tailscale (auth key {:.15}...)",
-            auth_key.to_string_lossy()
-        );
+        info!("Starting Tailscale (auth key configured)");
         if stored {
             screens::joining_tailscale(&mut display, &mut frame)
                 .map_err(|e| anyhow::anyhow!("tailscale joining screen: {e:?}"))?;
@@ -293,13 +289,6 @@ fn main() -> Result<()> {
         )?;
     }
     unreachable!("run_viewer never returns")
-}
-
-/// Real auth keys only — the secrets example's `tskey-auth-XXXX` placeholder
-/// must not start MicroLink (that path never registers).
-fn has_tailscale_key(key: &str) -> bool {
-    let key = key.trim();
-    !key.is_empty() && key != "tskey-auth-XXXX"
 }
 
 /// The configuration the device runs with: what the on-chip store holds,
@@ -414,6 +403,7 @@ fn wait_for_registration(
 /// Resolve the configured server and prove it accepts connections, with
 /// the unreachable screen naming the retry loop. The setup gesture stays
 /// live: a hold restarts the device into provisioning.
+#[allow(clippy::too_many_arguments)] // one argument per wired port
 fn wait_for_server<C, R>(
     locator: &ServerLocator<'_, R>,
     connector: C,

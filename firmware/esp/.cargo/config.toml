@@ -11,6 +11,9 @@ build-std = ["std", "panic_abort"]
 
 [env]
 MCU = "esp32s3"
-# esp-idf-svc 0.53's default and tested ESP-IDF. (The C++ firmware used 5.3.1,
-# but esp-idf-svc 0.53 does not compile against 5.3.2's Wi-Fi headers.)
+# The ESP-IDF release esp-idf-svc 0.54 / esp-idf-sys 0.39 / esp-idf-hal 0.48
+# build every target against in their own CI (their matrix also covers v5.3.6
+# and v6.1, which this firmware and its vendored C components have not been
+# built with). Both boards were last built with it on Xtensa Rust 1.100.0.0;
+# the verified set is listed in firmware/README.md.
 ESP_IDF_VERSION = "v5.5.5"

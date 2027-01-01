@@ -1,16 +1,19 @@
 """
 Story Lorekeeper & Narrative Continuity Engine.
-Writes with the LLM (server.llm, at LLM_URL).
+Writes through a StoryWriter (server.generation.ports): the selected story stage,
+by default the LLM at LLM_URL, with the prompts defined here.
 Maintains story arcs with dynamic lifespans (4 hours to 7 days),
 incorporates scrambled overheard dialogue into comic scripts,
 and picks a page layout (comic_compositor.LAYOUTS) to suit each scene.
 """
+import asyncio
 import json
 import random
 import logging
 from typing import Dict, Any, List
-from server import llm
 from server.config import settings
+from server.generation import runtime
+from server.generation.ports import ScriptBrief, StoryWriter
 from server.storage import db
 from server.layouts import LAYOUTS, LAYOUT_STEERING, layout_menu, resolve_layout
 from server.story.transcript_batch import clamp_lines_wanted
@@ -18,6 +21,7 @@ from server.story.transcript_batch import clamp_lines_wanted
 logger = logging.getLogger("comack.story")
 
 BIBLE_KEYS = ("title", "genre", "premise", "tone", "art_style")
+PAST_ARCS_SHOWN = 12  # how many earlier series a writer is told not to repeat
 
 
 def format_cast(cast: List[str] | None) -> str:
@@ -245,8 +249,19 @@ class NarrativeEngine:
     issue continues that device's own story (story_so_far reads the arc's comics, so
     continuity never crosses into another device's series)."""
 
-    def __init__(self, device_id: str):
+    def __init__(self, device_id: str, writer: StoryWriter | None = None):
         self.device_id = device_id
+        self._writer = writer
+
+    @property
+    def writer(self) -> StoryWriter:
+        """The injected writer, else the selected story stage: looked up per call, so a
+        cached engine follows a changed STORY_BACKEND."""
+        return self._writer or runtime.stages().story
+
+    async def _ready_writer(self) -> StoryWriter:
+        """`writer`, looked up off the event loop: a plugin factory may be slow."""
+        return await asyncio.to_thread(lambda: self.writer)
 
     async def get_or_create_active_arc(self) -> Dict[str, Any]:
         """Fetch the device's current active story arc or seed a new one if expired/absent."""
@@ -260,11 +275,8 @@ class NarrativeEngine:
         # The arc's length is fixed here; the script model never decides when it ends.
         target_panels = random.randint(settings.ARC_MIN_PANELS, settings.ARC_MAX_PANELS)
         # Variety vs prior series on this device only — arcs stay independent per room.
-        past = [a for a in db.get_arcs() if a.get("device_id") == self.device_id][-12:]
-        bible = await llm.complete_json(
-            "You invent self-contained comic series. Each series is independent. Output ONLY valid JSON.",
-            arc_bible_prompt(past),
-        )
+        past = db.get_arcs(self.device_id, limit=PAST_ARCS_SHOWN)
+        bible = await (await self._ready_writer()).invent_arc(past)
         if not bible or not all(str(bible.get(k) or "").strip() for k in BIBLE_KEYS):
             raise RuntimeError("the LLM did not invent a new arc; the next cycle retries")
         bible = {k: str(bible[k]).strip() for k in BIBLE_KEYS} | {"cast": [str(c) for c in bible.get("cast") or []][:8]}
@@ -283,7 +295,7 @@ class NarrativeEngine:
 
     async def generate_comic_script(self, transcript_items: List[Dict[str, Any]]) -> Dict[str, Any]:
         """
-        Generate the next comic strip script using the LLM.
+        Generate the next comic strip script with the story writer.
         Takes dialogue collected during speech periods and maintains continuity.
         """
         arc = await self.get_or_create_active_arc()
@@ -297,16 +309,14 @@ class NarrativeEngine:
         art_style = meta.get("art_style") or "whatever best fits the genre"
         tone = meta.get("tone") or "whatever best fits the genre"
 
-        system_prompt, prompt_content = build_comic_script_prompts(
-            arc,
+        script = await (await self._ready_writer()).write_script(ScriptBrief(
+            arc=arc,
             series_issue=series_issue,
             arc_comics=arc_comics,
             mined_elements=mined_elements,
-        )
+        ))
 
-        script = await llm.complete_json(system_prompt, prompt_content)
-        
-        # Fallback if LLM call fails or returns unparseable JSON
+        # Fallback if the writer fails or returns something without panels
         if not script or "panels" not in script:
             script = self._create_fallback_script(issue_number, arc, mined_elements)
 

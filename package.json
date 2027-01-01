@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.4"
+  },
+  "scripts": {
+    "test": "node --test tests/js/*.test.mjs"
+  }
+}

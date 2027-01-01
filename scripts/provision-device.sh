@@ -46,8 +46,8 @@ Usage: scripts/provision-device.sh [options]
 
   --ssid SSID           Wi-Fi network to compile into the fallback (max 32 chars)
   --password PW         Wi-Fi password (max 64 chars; hidden prompt if omitted)
-  --server HOST[:PORT]  server address (hostname or IPv4; recorded and checked
-                        against the compile-time default localhost:8000)
+  --server HOST[:PORT]  server address (hostname or IPv4), compiled in as the
+                        fallback (default localhost:8000)
   --name NAME           device name (recorded and checked against the
                         compile-time default comack-display)
   --tskey KEY           Tailscale auth key (optional; empty = LAN-only.
@@ -132,7 +132,7 @@ resolve_board() {
     die "board auto-detect script missing or not executable: $DETECT_SCRIPT"
   fi
   echo "Auto-detecting reTerminal board (E1001 vs E1002)…"
-  if ! board="$("$DETECT_SCRIPT" "${detect_args[@]}")"; then
+  if ! board="$("$DETECT_SCRIPT" ${detect_args[@]+"${detect_args[@]}"})"; then
     if [ "$INTERACTIVE" -eq 1 ]; then
       local reply
       reply="$(prompt_visible "Board model (e1001 or e1002)" "")"
@@ -483,7 +483,7 @@ if [ -n "$missing" ]; then
 
 Install the ESP build tools once (see firmware/README.md):
   cargo install espup ldproxy espflash
-  espup install            # Xtensa Rust toolchain
+  espup install --targets esp32s3 --toolchain-version 1.100.0.0   # Xtensa Rust
   . ~/export-esp.sh        # activate it, then re-run this script"
 fi
 

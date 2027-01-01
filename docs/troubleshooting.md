@@ -1,17 +1,19 @@
 # Troubleshooting
 
-Symptoms first, causes after. Everything here reflects the current behavior
-of the code at commit `82360c6`; the probe-failure messages are quoted from a
-running server (they are exact strings — you can search this page for what
+Symptoms first, causes after. The probe-failure messages are quoted from the
+server's code (they are exact strings — you can search this page for what
 your screen shows).
 
 ## Server won't start
 
 **`OSError: [Errno 98] Address already in use` (or "port is already
 allocated")** — something else has `PORT`. Find it (`ss -tlnp | grep 8000`),
-stop it, or change the port: `PORT=8001` in `.env` (the Compose container
-mounts that same file; a systemd unit pin would outrank it) and restart —
-`PORT` is a restart-required setting, not hot-adjustable.
+stop it, or change the port: `PORT=8001` in `.env` and restart — `PORT` is a
+restart-required setting, not hot-adjustable. Every launcher (`python -m
+server`, `run_server.sh`, the systemd unit, the Docker image) binds the `HOST`
+and `PORT` settings, so `.env` is the one place to change them; a real
+environment variable of the same name would outrank it. For the demo, pass
+`./scripts/demo.sh --port 8001`.
 The same applies to whatever reverse proxy sits in front.
 
 **`Comack configuration is invalid: <VAR> = <value>: …` at startup** — the
@@ -22,11 +24,22 @@ Bounds for every variable: [configuration reference](configuration-reference.md)
 Example — inverting a validated pair prints both names:
 
 ```
-COMIC_MIN_MINUTES = 5000: Value error, COMIC_MIN_MINUTES (5000) must not
-exceed COMIC_MAX_MINUTES (1440)
+Comack configuration is invalid:
+  Value error, COMIC_MIN_MINUTES (5000.0) must not exceed COMIC_MAX_MINUTES (720.0)
 ```
 
-**`Unknown setting XYZ in the environment` warning** — a variable that looks
+**`The image stage cannot run: IMAGE_BACKEND=stubb: No image plugin named
+'stubb'. Available: auto, diffusers, openai, stub. Did you mean 'stub'?`** — one of
+`STT_BACKEND`, `MINER_BACKEND`, `STORY_BACKEND` or `IMAGE_BACKEND` names a
+plugin that is not installed in the environment the server runs in: a typo,
+or a third-party plugin that was installed into a different venv. The server
+runs without that stage, so nothing that needs it (here, comics) is produced
+until you choose an installed name on the Settings page, or fix the line in
+`.env` (or the environment variable) and restart; `auto` is always valid. The same mistake made on the Settings
+page or through `PATCH /api/config` is rejected with that message and changes
+nothing. [plugins.md](plugins.md#selecting-a-plugin) has the details.
+
+**`Unknown setting XYZ in the environment` (or `in the env file`) warning** — a variable that looks
 Comack-related (prefixes like `LLM_`, `FLUX_`, `COMIC_`, …) matches no
 setting. Harmless, but it's usually a typo or a name from an older release;
 the log suggests the closest real name when there is one. Current names:
@@ -34,7 +47,10 @@ the log suggests the closest real name when there is one. Current names:
 
 ## The dashboard is up but no comics appear
 
-The honest chain to check, in order:
+To see the pipeline work before configuring anything, run
+`./scripts/demo.sh` ([installation](installation.md#0-the-one-command-demo)):
+it needs no LLM and no render backend. For a real install, the honest chain
+to check, in order:
 
 1. **No LLM configured.** Startup says
    `LLM_URL is not set; skipping the LLM call`, and the first-comic cycle
@@ -50,16 +66,18 @@ The honest chain to check, in order:
      either install the heavy stack or point `FLUX_API_URL` elsewhere.
    - `torch/diffusers installed, but the cuda device is not available.` —
      the wheel exists but no usable CUDA: check the driver, or set
-     `FLUX_DEVICE=cpu`/`auto`.
+     `FLUX_DEVICE=cpu` (`mps` on Apple silicon). The valid values are `cuda`,
+     `mps` and `cpu`; there is no `auto` for this setting.
 4. **Waiting on cadence.** With mining healthy, a comic needs
    `DEFAULT_LINES_WANTED` scrambled lines, and never more often than
    `COMIC_MIN_MINUTES`. `/api/status` shows `lines_collected` vs
-   `lines_wanted` — "Generate Comic Now" bypasses the wait.
+   `lines_wanted` — "New comic" on the dashboard bypasses the wait.
 
 ## Whisper model downloads
 
 The transcription model is fetched from Hugging Face on first use (once
-`faster-whisper` is installed) into `~/.cache/huggingface/hub`. Approximate
+`faster-whisper` is installed) into `~/.cache/huggingface/hub` — in the
+Docker image, `data/cache/huggingface` on the mounted volume. Approximate
 CT2 download sizes — a one-time fetch per size:
 
 | `WHISPER_MODEL_SIZE` | Approx. download |
@@ -76,9 +94,17 @@ triggering a download.)
 
 Slow or failing pulls: the download happens at model load inside the server
 process; a flaky connection shows as a long startup or a fallback warning.
-Once cached, set `HF_HUB_OFFLINE=1` (unit or environment) to skip the
-per-load revision check — unset it when you change `WHISPER_MODEL_SIZE` or
-the new model can't be fetched.
+Once cached, you may set `HF_HUB_OFFLINE=1` (a real environment variable:
+the unit, compose, or your shell) to skip the per-load revision check — unset
+it when you change `WHISPER_MODEL_SIZE` or the new model can't be fetched.
+Nothing ships with it set: a fresh install has to be able to download.
+
+**The scrambler's word lists.** The privacy scrambler downloads NLTK's
+part-of-speech tagger and Brown corpus the first time it scrambles text (into
+`~/nltk_data`, or `data/cache/nltk_data` in the Docker image). On a host with
+no route to the NLTK servers the server logs which resource is missing; fetch
+them once with `python -m nltk.downloader averaged_perceptron_tagger_eng
+brown`, or point `NLTK_DATA` at a folder that has them.
 
 ## VRAM / OOM (local rendering)
 
@@ -112,7 +138,7 @@ light install):
 | `Reachable; model '<name>' is available.` / `Model not in the endpoint's list…` (note, not failure) | Model-name check against the endpoint's model list | llama.cpp-style servers ignore the name; verify it yourself |
 | `torch/diffusers not installed — install the local-inference extra, or set FLUX_API_URL…` | Light install, local render | Install `[local-inference]` or set `FLUX_API_URL` |
 | `torch/diffusers installed, but the <device> device is not available.` | Heavy stack present, device missing | Driver; or `FLUX_DEVICE=cpu` |
-| `faster-whisper not installed — transcription falls back to the offline mock. Install the local-inference extra for real transcription.` | Light install | Audio still streams; transcription is a mock until the extra is installed |
+| `faster-whisper not installed — transcription falls back to the offline mock. Install the local-inference extra for real transcription.` | Light install | Audio still streams; with `STT_BACKEND=auto` the "transcript" is canned stand-in phrases until the extra is installed. Set `STT_BACKEND=whisper` to get nothing instead of invented speech |
 | `faster-whisper installed; '<size>' is cached locally…` / `…will download from Hugging Face on first use.` | Install state and cache check | — |
 
 ## Device not appearing
@@ -137,12 +163,16 @@ The device connects *out* to the server; check the server side first:
    with `4401` before it is ever accepted (a mistyped token is never silently
    treated as the `default` device).
 2. **Server log.** A successful device stream logs
-   `reTerminal E1001 audio streamer connected: device '<id>'.` on `/ws/audio`. Absent line =
+   `reTerminal audio streamer connected: device '<id>'.` on `/ws/audio`. Absent line =
    the device isn't reaching the server (wrong `HOST:PORT`, different
    network, Tailscale down).
-3. **Event feed.** Display refreshes ride `/ws/events`; the simulator and
-   firmware reconnect every 2 s on failure, so a transient server restart
-   self-heals.
+3. **After a server restart.** Nothing needs doing on the device, but it is
+   not instant. The firmware retries its audio stream after 2 s, doubling the
+   wait up to 60 s while the server stays unreachable, and polls for a new
+   comic every 10 s, doubling up to 120 s; a button press brings the next poll
+   forward. The desktop simulator listens on `/ws/events` and retries every
+   2 s. So after a long outage a device can take up to two minutes to
+   notice the server is back.
 4. **Server reachable?** `curl http://<server>:8000/api/status` from the
    device's network position. With `WEB_TOKEN` set, `/ws/audio` and the
    comic-read paths stay tokenless on purpose (see

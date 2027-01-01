@@ -1,7 +1,12 @@
 """
 Comack Main Server.
-FastAPI application with WebSocket audio streaming, real-time VAD,
-30-minute comic cycle scheduler, sneaky silence dispatcher, and REST API.
+FastAPI application with WebSocket audio streaming, real-time VAD, the comic
+scheduler (one comic per device every COMIC_MIN_MINUTES to COMIC_MAX_MINUTES,
+paced by the room notes collected), sneaky silence dispatcher, and REST API.
+
+Also the composition root: the use cases in server/application are built here,
+per call, from this module's globals and the selected generation stages
+(server/generation), so a test or an operator can swap any one of them.
 """
 import re
 import time
@@ -9,8 +14,9 @@ import json
 import socket
 import asyncio
 import logging
+from functools import lru_cache
 from pathlib import Path
-from typing import Set, Dict, Any, List
+from typing import Set, Dict, Any, List, NamedTuple
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -33,43 +39,65 @@ from server.auth import authorized
 from server.config import settings, warn_on_unknown_env, COMICS_DIR, STATIC_DIR
 from server.config_api import router as config_router
 from server.config_test import router as config_test_router
+from server.events import EventHub
+from server.tasks import spawn
 from server.storage import DEFAULT_DEVICE_ID, db
 from server.pipelines import pipelines
-from server.privacy.thematic_miner import mine_sentences
+from server.redaction import redact_logger
+from server.privacy import pos_scrambler
 from server.privacy.pos_scrambler import pools
 from server.llm import prompt_log, expire_prompt_log
-from server.story.narrative_engine import engine_for, lines_wanted as next_lines_wanted
-from server.story.transcript_batch import parse_lines_wanted, select_transcript_batch
+from server.application import pacing
+from server.application.comic_pipeline import ComicPipeline
+from server.application.demo import seed_demo_notes
+from server.application.intake import Intake
+from server.generation import composition, registry, runtime
+from server.story.narrative_engine import engine_for
 from server.render.comic_compositor import comic_compositor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("comack.main")
+# Browsers and devices present their token in the URL, which uvicorn logs. Here rather than in
+# the launcher, so a plain `uvicorn server.main:app` is covered too.
+redact_logger("uvicorn.access", "uvicorn.error")
 
-# Active WebSocket connections
-event_subscribers: Set[WebSocket] = set()
+# Active /ws/events connections: the hub owns delivery, the set is its membership.
+event_hub = EventHub()
+event_subscribers: Set[WebSocket] = event_hub.subscribers
 
 
 def broadcast_event(event_data: Dict[str, Any]):
     """Broadcast an event to all connected web UI and hardware clients."""
-    message = json.dumps(event_data)
-    dead_sockets = set()
-    for ws in list(event_subscribers):
-        try:
-            asyncio.create_task(ws.send_text(message))
-        except Exception:
-            dead_sockets.add(ws)
-    event_subscribers.difference_update(dead_sockets)
+    event_hub.publish(event_data)
+
+
+async def mine_sentences(scrambled: str) -> List[str]:
+    """Scrambled text -> the rows to store, by the selected miner stage (MINER_BACKEND)."""
+    miner = await asyncio.to_thread(lambda: runtime.stages().miner)  # may have to build it
+    return await miner.mine(scrambled)
+
+
+class _SelectedMiner:
+    """Intake's miner: this module's `mine_sentences`, looked up per call."""
+
+    async def mine(self, scrambled: str) -> List[str]:
+        return await mine_sentences(scrambled)
+
+
+def _scramble(text: str) -> str:
+    """The privacy gate's scrambler: core behaviour, never a plugin."""
+    return pos_scrambler.scramble_text(text, settings.POS_SCRAMBLE_RATE)
+
+
+def _intake() -> Intake:
+    return Intake(scramble=_scramble, miner=_SelectedMiner(), notes=db, events=broadcast_event)
 
 
 async def mine_and_store(scrambled: str, timestamp: float, duration: float, device_id: str):
-    """Scrambled transcript -> LLM content per sentence -> second 25% swap -> the only thing stored.
-    Rows carry the device whose pipeline heard the speech (spec V1 attribution)."""
-    for row in await mine_sentences(scrambled):
-        logger.info(f"Mined Story Element: {row}")
-        t_id = db.save_transcript(timestamp, duration, row, device_id)
-        broadcast_event({"event": "NEW_TRANSCRIPT", "transcript": {
-            "id": t_id, "timestamp": timestamp, "duration_seconds": duration, "scrambled_text": row,
-            "device_id": device_id}})
+    """Scrambled transcript -> mined rows (for the LLM miner: content per sentence, then a
+    second swap) -> the only thing stored. Rows carry the device whose pipeline heard the
+    speech (spec V1 attribution)."""
+    await _intake().ingest_scrambled(scrambled, timestamp, duration, device_id)
 
 
 generation_lock = asyncio.Lock()  # one comic at a time: FLUX can't share the GPU, and issue numbers must not collide
@@ -81,73 +109,31 @@ async def run_comic_generation_cycle(device_id: str = DEFAULT_DEVICE_ID) -> Dict
     dispatcher slot. The lock stays house-global: FLUX can't share the GPU, and
     issue numbers are one sequence whatever the device."""
     async with generation_lock:
-        return await _generation_cycle(device_id)
+        comic = await _generation_cycle(device_id)
+    _backoffs.pop(device_id, None)
+    return comic
+
+
+def _comic_pipeline() -> ComicPipeline:
+    """The generation use case over today's collaborators (all swappable module globals)."""
+    return ComicPipeline(
+        notes=db, comics=db, state=db,
+        script_for=engine_for,
+        renderer=comic_compositor,
+        publisher_for=lambda device_id: pipelines.for_device(device_id).dispatcher,
+        events=broadcast_event,
+        default_lines_wanted=settings.DEFAULT_LINES_WANTED,
+    )
 
 
 async def _generation_cycle(device_id: str) -> Dict[str, Any]:
-    """Execute a comic generation cycle for one device."""
-    logger.info(f"Executing comic generation cycle for device '{device_id}'...")
+    """Execute a comic generation cycle for one device: notes -> script -> page -> queued."""
+    return await _comic_pipeline().generate(device_id)
 
-    # 1. Room notes: honor the previous issue's lines_wanted_next (oldest first).
-    unprocessed = db.get_unprocessed_transcripts(device_id)
-    wanted = parse_lines_wanted(db.get_state(f"lines_wanted:{device_id}", str(settings.DEFAULT_LINES_WANTED)))
-    batch = select_transcript_batch(unprocessed, wanted)
-    logger.info(
-        f"Gathered {len(batch)} dialogue snippets for this cycle "
-        f"(wanted {wanted}; {len(unprocessed) - len(batch)} left queued)."
-    )
 
-    # 2. Generate script with narrative continuity
-    script = await engine_for(device_id).generate_comic_script(batch)
-
-    # 3. Render and dither 800x480 comic image + 48,000-byte bin
-    # Off the event loop: FLUX waits for VRAM and renders for minutes; audio must keep flowing.
-    png_path, bin_path = await asyncio.to_thread(comic_compositor.compose_comic, script)
-
-    # 4. Save comic into database
-    comic_id = db.save_comic(
-        issue_number=script["issue_number"],
-        arc_id=script["arc_id"],
-        title=script["title"],
-        layout_type=script["layout_type"],
-        panel_count=script["panel_count"],
-        script_json=script,
-        image_path=str(png_path),
-        bin_path=str(bin_path)
-    )
-
-    db.set_state(f"lines_wanted:{device_id}", str(next_lines_wanted(script)))
-
-    # 5. Mark only the notes this issue consumed
-    if batch:
-        db.mark_transcripts_used([t["id"] for t in batch], comic_id)
-        
-    comic_record = {
-        "id": comic_id,
-        "issue_number": script["issue_number"],
-        "series_issue": script["series_issue"],
-        "device_id": device_id,
-        "title": script["title"],
-        "layout_type": script["layout_type"],
-        "panel_count": script["panel_count"],
-        "created_at": time.time(),
-        "status": "STEALTH_HOLD",
-        "script": script,
-        "png_url": f"/api/comics/{script['issue_number']}/png",
-        "bin_url": f"/api/comics/{script['issue_number']}/bin"
-    }
-    
-    # 6. Queue comic in this device's sneaky slot
-    pipelines.for_device(device_id).dispatcher.queue_comic(comic_record)
-    
-    # Broadcast to clients
-    broadcast_event({
-        "event": "NEW_COMIC_QUEUED",
-        "comic": comic_record,
-        "status": pipelines.for_device(device_id).dispatcher.get_status()
-    })
-    
-    return comic_record
+def _lines_wanted(device_id: str) -> int:
+    """How many room notes this device's next issue consumes."""
+    return pacing.LinesWanted(db, settings.DEFAULT_LINES_WANTED).get(device_id)
 
 
 _trigger_running: Dict[str, bool] = {}  # per device: one refresh per phrase burst
@@ -185,7 +171,7 @@ def handle_secret_trigger(device_id: str, phrase: str):
         "phrase": phrase,
         "message": f"Secret phrase '{phrase}' recognized! Generating new comic frame immediately."
     })
-    asyncio.create_task(_trigger_cycle_and_dispatch(device_id))
+    spawn(_trigger_cycle_and_dispatch(device_id), name=f"trigger-cycle:{device_id}")
 
 
 # The pipeline registry's two side effects live here: sneaky releases broadcast
@@ -196,9 +182,8 @@ pipelines.handle_trigger = handle_secret_trigger
 
 def comic_due(since_last_s: float, have_lines: int, wanted_lines: int) -> bool:
     """Generate once the requested room notes are in, bounded by the min/max gap between comics."""
-    if since_last_s >= settings.COMIC_MAX_MINUTES * 60:
-        return True
-    return since_last_s >= settings.COMIC_MIN_MINUTES * 60 and have_lines >= wanted_lines
+    return pacing.comic_due(since_last_s, have_lines, wanted_lines,
+                            min_minutes=settings.COMIC_MIN_MINUTES, max_minutes=settings.COMIC_MAX_MINUTES)
 
 
 async def periodic_comic_scheduler():
@@ -215,6 +200,47 @@ async def periodic_comic_scheduler():
             logger.error(f"Error in periodic comic scheduler: {e}")
 
 
+BACKOFF_FIRST_S, BACKOFF_MAX_S = 60, 3600  # doubled after each failure in a row
+_backoff_clock = time.monotonic
+
+
+class _Backoff(NamedTuple):
+    """Scheduled cycles of one device that failed in a row, and when the next may run."""
+    failures: int
+    until: float
+    conditions: Any
+
+
+_backoffs: Dict[str, _Backoff] = {}
+
+
+def _generation_conditions() -> Any:
+    """What a retry could turn out differently for: the stages and the settings."""
+    return runtime.current(), settings.model_dump()
+
+
+def _backing_off(device_id: str) -> bool:
+    backoff = _backoffs.get(device_id)
+    if backoff is None:
+        return False
+    if backoff.conditions != _generation_conditions():  # something was changed: start afresh
+        del _backoffs[device_id]
+        return False
+    return _backoff_clock() < backoff.until
+
+
+def _back_off(device_id: str, conditions: Any) -> None:
+    """A scheduled cycle that began under `conditions` failed, perhaps after paying for a script:
+    wait before the next. What was changed while it ran (a render can retry for minutes) did not
+    get its chance yet, so the next pass still counts that as a change."""
+    previous = _backoffs.get(device_id)
+    failures = previous.failures + 1 if previous else 1
+    delay = min(BACKOFF_FIRST_S * 2 ** min(failures - 1, 10), BACKOFF_MAX_S)
+    _backoffs[device_id] = _Backoff(failures, _backoff_clock() + delay, conditions)
+    logger.warning(f"No comic for device '{device_id}' (failure {failures} in a row): the scheduler tries "
+                   f"again in {delay / 60:g} min, or as soon as a setting changes.")
+
+
 async def scheduler_tick(started: float) -> None:
     """One scheduler pass: every connected device's due-ness, in one loop.
 
@@ -223,14 +249,23 @@ async def scheduler_tick(started: float) -> None:
     generation still funnels through the house-global generation_lock: the GPU
     is shared and issue numbers are one sequence, so two devices due at the
     same moment serialize rather than race.
+
+    A device whose cycle failed sits out a growing back-off; only this scheduler
+    heeds it, a trigger or a manual generate does not.
     """
     for pipe in pipelines.active():
         device_id = pipe.device_id
         last = db.get_recent_comics(device_id=device_id, limit=1)
         since = time.time() - (last[0]["created_at"] if last else started)
-        wanted = parse_lines_wanted(db.get_state(f"lines_wanted:{device_id}", str(settings.DEFAULT_LINES_WANTED)))
-        if not generation_lock.locked() and comic_due(since, len(db.get_unprocessed_transcripts(device_id)), wanted):
-            await run_comic_generation_cycle(device_id=device_id)
+        have = db.count_unprocessed_transcripts(device_id)
+        if (not generation_lock.locked() and comic_due(since, have, _lines_wanted(device_id))
+                and not _backing_off(device_id)):
+            conditions = _generation_conditions()
+            try:
+                await run_comic_generation_cycle(device_id=device_id)
+            except Exception:
+                _back_off(device_id, conditions)
+                raise
 
 
 async def periodic_prompt_log_expiry():
@@ -265,10 +300,135 @@ async def periodic_transcription():
             logger.error(f"Error in periodic transcription: {e}")
 
 
+def stt_will_fabricate(stt: Any) -> bool:
+    """Whether this speech-to-text stage makes speech up instead of transcribing it.
+    Asks the stage when it can tell ahead of time, else reads what it has done so far."""
+    probe = getattr(stt, "will_fabricate", None)
+    if callable(probe):
+        return bool(probe())
+    return bool(getattr(stt, "fabricating", False))
+
+
+# The latest probe's answer, and the stage it was asked of: /api/status reads this
+# instead of probing (a probe may load the speech model).
+_stt_probe: tuple[Any, bool] | None = None
+_stt_checks = 0  # checks started: the last one started is the one whose answer is kept
+
+
+def stt_fabricating(stt: Any) -> bool:
+    """Cheap: the stage's own flag, or what the last probe of this same stage found."""
+    if getattr(stt, "fabricating", False):
+        return True
+    return _stt_probe is not None and _stt_probe[0] is stt and _stt_probe[1]
+
+
+async def _check_stt(stt: Any) -> None:
+    """Say so, loudly, when canned phrases stand in for Whisper. The probe may load the
+    Whisper model, so it runs in a worker thread."""
+    global _stt_probe, _stt_checks
+    _stt_checks += 1
+    mine = _stt_checks
+    fabricates = await asyncio.to_thread(stt_will_fabricate, stt)
+    if mine != _stt_checks:  # the stages changed again meanwhile: that check answers
+        return
+    _stt_probe = (stt, fabricates)
+    if fabricates:
+        logger.warning(
+            "Speech is NOT being transcribed: no Whisper model could be loaded, so the speech-to-text "
+            "stage is substituting canned phrases for what was said, and comics will be drawn from those. "
+            "Set STT_BACKEND=whisper to hear nothing rather than invent speech (and install the "
+            "local-inference extra), or DEMO_MODE=true if canned input is what you want.")
+    _announce_checked()
+
+
+def _announce_checked() -> None:
+    """Pages re-read /api/status on this: its `stages` and `stage_errors` are up to date now."""
+    broadcast_event({"event": "STAGES_CHECKED"})
+
+
+def _usable_stt() -> Any:
+    """The speech-to-text stage, or None when it cannot be built. May build the stages."""
+    try:
+        return runtime.stages().stt
+    except Exception:
+        return None
+
+
+def _report_stage_problems() -> None:
+    """One error per stage that cannot run, naming the setting to change. Never raises:
+    the server has to stay up for /api/config to repair it."""
+    for stage, problem in runtime.problems().items():
+        logger.error(
+            "The %s stage cannot run: %s Change it in the dashboard's Settings (PATCH /api/config) "
+            "or in the env file; everything else keeps working meanwhile.", stage, problem)
+
+
+async def _check_stages() -> None:
+    """After a hot stage change: report what cannot run and probe the new speech-to-text
+    stage. Building the stages happens in a worker thread (a plugin factory may be slow)."""
+    stt = await asyncio.to_thread(_usable_stt)
+    await asyncio.to_thread(_report_stage_problems)
+    if stt is not None:
+        await _check_stt(stt)
+    else:
+        _announce_checked()
+
+
+def _has_story_content(device_id: str) -> bool:
+    """Notes waiting or a comic made: this device is not a fresh install."""
+    return bool(db.count_unprocessed_transcripts(device_id) or db.get_recent_comics(limit=1, device_id=device_id))
+
+
+async def _seed_demo_notes(device_id: str, pools_ready: asyncio.Future | None = None) -> None:
+    """DEMO_MODE on a fresh install: the invented transcript goes in through the privacy gate.
+    `pools_ready` is startup's build of the scrambler word pools: seeding scrambles, and a
+    scramble beside that build would read the corpus a second time."""
+    try:
+        if pools_ready is not None:
+            await pools_ready
+        seeded = await seed_demo_notes(_intake(), device_id, has_content=lambda: _has_story_content(device_id))
+    except Exception as e:
+        logger.error(f"Could not seed the demo transcript: {e}")
+        return
+    if seeded:
+        logger.info(f"DEMO_MODE: seeded {len(seeded)} room notes from the canned demo transcript.")
+
+
+async def _first_comic(device_id: str = DEFAULT_DEVICE_ID, pools_ready: asyncio.Future | None = None) -> None:
+    """Issue #1, generated and revealed at once; in DEMO_MODE, from the canned transcript."""
+    if composition.demo_mode(settings):
+        await _seed_demo_notes(device_id, pools_ready)
+    await _trigger_cycle_and_dispatch(device_id)
+
+
+def _announce_stages() -> None:
+    """Build the selected stages and name them. A mistyped *_BACKEND is an error in the log,
+    not a failed boot: the dashboard has to come up for it to be repaired there."""
+    stages = runtime.stages()
+    names = ", ".join(f"{stage}={name}" for stage, name in stages.names.items())
+    mode = " (DEMO_MODE: no LLM, GPU or network needed)" if composition.demo_mode(settings) else ""
+    logger.info(f"Generation stages: {names}{mode}")
+    _report_stage_problems()
+    stt = _usable_stt()
+    if stt is not None:
+        spawn(_check_stt(stt), name="stt-check")
+
+
+def _recheck_stages_on_reset(loop: asyncio.AbstractEventLoop) -> Any:
+    """From now on a runtime.reset() (a hot selector or DEMO_MODE change) re-runs the stage
+    checks on `loop`, whichever thread reset. Returns the function that stops it."""
+    def recheck() -> None:
+        spawn(_check_stages(), name="stage-check")
+
+    return runtime.on_reset(lambda: loop.call_soon_threadsafe(recheck))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 0. Surface config drift before anything reads a setting
     warn_on_unknown_env()
+    _announce_stages()
+    stop_stage_rechecks = _recheck_stages_on_reset(asyncio.get_running_loop())
 
     # Open-by-default appliance: loud so strangers cloning for OSS don't miss it.
     if not settings.WEB_TOKEN and settings.HOST in ("0.0.0.0", "::"):
@@ -285,26 +445,29 @@ async def lifespan(app: FastAPI):
     # queue here (server/pipelines.py).
     pipelines.for_device(DEFAULT_DEVICE_ID)
 
+    pools_ready = spawn(asyncio.to_thread(pools), name="scrambler-pools")  # build scrambler word pools off the event loop
+
     # Ensure at least one initial comic exists so the screen is never blank; in the background,
     # so the API serves while it renders. The default device until identity-aware delivery lands.
     if not db.get_current_displayed_comic(DEFAULT_DEVICE_ID) and not db.get_stealth_hold_comic(DEFAULT_DEVICE_ID):
         logger.info("No existing comic found. Generating initial comic Issue #001...")
-        asyncio.create_task(_trigger_cycle_and_dispatch())
+        spawn(_first_comic(pools_ready=pools_ready), name="initial-comic")
 
     cycle_task = asyncio.create_task(periodic_comic_scheduler())
     transcribe_task = asyncio.create_task(periodic_transcription())
     expiry_task = asyncio.create_task(periodic_prompt_log_expiry())
-    asyncio.create_task(asyncio.to_thread(pools))  # build scrambler word pools off the event loop
-    
+
     yield
-    
+
     # Teardown
+    stop_stage_rechecks()
     for pipe in pipelines.all():
         pipe.dispatcher.stop()
     transcribe_task.cancel()  # ponytail: up to one interval of unprocessed speech is dropped on restart
     expiry_task.cancel()
     if cycle_task:
         cycle_task.cancel()
+    db.close()  # reopens on use, should anything still write
 
 
 app = FastAPI(title="Comack", lifespan=lifespan)
@@ -326,19 +489,34 @@ async def bearer_auth_middleware(request: Request, call_next):
 
 
 # --- Static and Web UI ---
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# "no-cache" means "ask before using your copy", not "do not store": every load revalidates
+# by ETag (a 304 when nothing changed), so a browser can never run a stale module next to
+# a fresh one, whether or not the pages' ?v= tags were bumped.
+REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files that are revalidated on every load (see REVALIDATE)."""
+
+    def file_response(self, *args, **kwargs) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(REVALIDATE)
+        return response
+
+
+app.mount("/static", RevalidatedStaticFiles(directory=str(STATIC_DIR)), name="static")
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
     index_file = STATIC_DIR / "index.html"
     if index_file.exists():
-        return FileResponse(index_file)
+        return FileResponse(index_file, headers=REVALIDATE)
     return HTMLResponse("<h1>Comack is running</h1><p>Static UI not yet written.</p>")
 
 
 @app.get("/reader", response_class=HTMLResponse)
 async def reader():
-    return FileResponse(STATIC_DIR / "reader.html")
+    return FileResponse(STATIC_DIR / "reader.html", headers=REVALIDATE)
 
 
 # --- WebSocket Endpoints ---
@@ -410,7 +588,7 @@ async def ws_events(websocket: WebSocket):
         await websocket.close(code=4401)
         return
     await websocket.accept()
-    event_subscribers.add(websocket)
+    event_hub.subscribe(websocket)
     device_registry.connect(
         websocket,
         display_name(websocket.query_params.get("name"), EVENT_SUBSCRIBER),
@@ -438,30 +616,103 @@ async def ws_events(websocket: WebSocket):
                     "sneaky_status": pipelines.for_device(DEFAULT_DEVICE_ID).dispatcher.get_status()
                 }))
     except WebSocketDisconnect:
-        event_subscribers.discard(websocket)
-    except Exception:
-        event_subscribers.discard(websocket)
+        pass
+    except Exception as e:  # a bad frame or a dead socket ends this subscription, nothing else
+        logger.debug(f"Event stream closed: {e}")
     finally:
         # The snapshot send is inside the try so a failed first push still
-        # reaps the registry entry (event_subscribers has the same gap, kept
-        # as-is — this endpoint only guarantees its own bookkeeping).
+        # reaps both the hub subscription and the registry entry.
+        event_hub.unsubscribe(websocket)
         device_registry.disconnect(websocket)
 
 
 # --- REST Endpoints ---
 
+def _panel_art(comic: Dict[str, Any]) -> List[int]:
+    """The 1-based panels of this issue whose raw model art was kept, i.e. the N for which
+    /api/comics/{issue}/panelN.png answers 200 (a procedural panel has none)."""
+    stem = f"issue_{comic['issue_number']:04d}_panel"
+    return [n for n in range(1, (comic.get("panel_count") or 0) + 1)
+            if (COMICS_DIR / f"{stem}{n}.png").exists()]
+
+
+def _with_panel_art(comic: Dict[str, Any] | None) -> Dict[str, Any] | None:
+    """The comic row plus `panel_art`, so a view need not probe for 404s. None stays None."""
+    return None if comic is None else {**comic, "panel_art": _panel_art(comic)}
+
+
+@lru_cache(maxsize=1)
+def hostname() -> str:
+    """This machine's name; it does not change while the server runs."""
+    return socket.gethostname()
+
+
+STAGE_BUILD_GRACE_S = 1.0  # built-in stages take milliseconds; a slow plugin is not waited for
+
+
+async def _stages_now() -> Any:
+    """The stages for a handler that reports on them, without holding the event loop: starts
+    their build if need be and gives it a moment. A stage still being built then has a name
+    but no error yet; STAGES_CHECKED tells the page to ask again."""
+    stages = runtime.current()
+    if isinstance(stages, composition.IsolatedStages):
+        stages.build_in_background()
+        deadline = time.monotonic() + STAGE_BUILD_GRACE_S
+        while not stages.settled and time.monotonic() < deadline:
+            await asyncio.sleep(0.005)
+    return stages
+
+
+def _stage_status(stages: Any) -> Dict[str, Any]:
+    """The plugin each stage is running, and whether speech is being made up."""
+    # Asking a broken or unfinished stage for itself would build it here.
+    stt = stages.peek("stt") if isinstance(stages, composition.IsolatedStages) else stages.stt
+    return {**stages.names, "stt_fabricating": stt is not None and stt_fabricating(stt)}
+
+
+def _audio_status() -> Dict[str, float]:
+    """Speech discarded by MAX_BUFFERED_SPEECH_SECONDS, over every device's lane: what is
+    missing from the batch now waiting, and the running total since the server started."""
+    lanes = [pipe.transcriber for pipe in pipelines.all()]
+    return {
+        "dropped_seconds": sum(lane.dropped_seconds for lane in lanes),
+        "dropped_seconds_total": sum(lane.dropped_seconds_total for lane in lanes),
+    }
+
+
+@app.get("/api/plugins")
+async def get_plugins():
+    """Per generation stage: the setting that selects its plugin, that setting's value,
+    the plugin it resolves to, and every plugin installed for it. `stage_errors` names each
+    stage that cannot run (a plugin that is not installed, or one that failed to start)."""
+    return {
+        "demo_mode": composition.demo_mode(settings),
+        "stage_errors": composition.problems(await _stages_now()),
+        "stages": {
+            stage: {
+                "setting": setting,
+                "selected": composition.selected(stage, settings),
+                "resolved": composition.resolve_name(stage, settings),
+                "available": registry.available(stage),
+            }
+            for stage, setting in composition.SELECTORS.items()
+        },
+    }
+
+
 @app.get("/api/status")
 async def get_system_status():
     # Default device until per-device delivery and UI land (spec: delivery, web UI).
     arc = db.get_active_arc(DEFAULT_DEVICE_ID)
-    current = db.get_current_displayed_comic(DEFAULT_DEVICE_ID)
+    current = _with_panel_art(db.get_current_displayed_comic(DEFAULT_DEVICE_ID))
     sneaky = pipelines.for_device(DEFAULT_DEVICE_ID).dispatcher.get_status()
-    
+    stages = await _stages_now()
+
     return {
         "status": "online",
         "timestamp": time.time(),
         "identity": {
-            "hostname": socket.gethostname(),
+            "hostname": hostname(),
             "port": settings.PORT,
             "display": f"{settings.DISPLAY_WIDTH}×{settings.DISPLAY_HEIGHT} e-paper",
         },
@@ -470,11 +721,13 @@ async def get_system_status():
         "sneaky": sneaky,
         "settings": {
             "silence_threshold_seconds": settings.SNEAKY_SILENCE_SECONDS,
-            "lines_wanted": parse_lines_wanted(db.get_state(
-                f"lines_wanted:{DEFAULT_DEVICE_ID}", str(settings.DEFAULT_LINES_WANTED))),
-            "lines_collected": len(db.get_unprocessed_transcripts(DEFAULT_DEVICE_ID)),
+            "lines_wanted": _lines_wanted(DEFAULT_DEVICE_ID),
+            "lines_collected": db.count_unprocessed_transcripts(DEFAULT_DEVICE_ID),
             "pos_scramble_rate": settings.POS_SCRAMBLE_RATE
-        }
+        },
+        "stages": _stage_status(stages),
+        "stage_errors": composition.problems(stages),
+        "audio": _audio_status(),
     }
 
 
@@ -499,7 +752,7 @@ async def get_devices():
         # own active arc and the issue its display is showing (spec V8 — the
         # UI groups by device, never by house).
         device["active_arc"] = db.get_active_arc(row["id"])
-        device["current_comic"] = db.get_current_displayed_comic(row["id"])
+        device["current_comic"] = _with_panel_art(db.get_current_displayed_comic(row["id"]))
         devices.append(device)
     return {
         "devices": devices,
@@ -565,7 +818,7 @@ async def trigger_secret_phrase(request: Request, payload: dict = None):
         "phrase": phrase,
         "message": f"Secret trigger '{phrase}' activated. Generating immediate comic frame!"
     })
-    asyncio.create_task(_trigger_cycle_and_dispatch(device["id"]))
+    spawn(_trigger_cycle_and_dispatch(device["id"]), name=f"trigger-cycle:{device['id']}")
     return {"status": "ok", "message": f"Trigger '{phrase}' activated. Frame generation started."}
 
 
@@ -608,7 +861,7 @@ async def get_current_comic(request: Request):
     comic = db.get_current_displayed_comic(device["id"])
     if not comic:
         raise HTTPException(status_code=404, detail="No displayed comic yet")
-    return comic
+    return _with_panel_art(comic)
 
 
 def _displayed_issue(device_id: str) -> int:
@@ -630,12 +883,12 @@ async def get_current_comic_bin(request: Request):
 
 @app.get("/api/comics/history")
 async def get_comic_history(limit: int = 20):
-    return db.get_recent_comics(limit=limit)
+    return [_with_panel_art(comic) for comic in db.get_recent_comics(limit=limit)]
 
 
 @app.get("/api/arcs")
 async def get_arcs():
-    return db.get_arcs()
+    return [{**arc, "comics": [_with_panel_art(comic) for comic in arc["comics"]]} for arc in db.get_arcs()]
 
 
 @app.get("/api/comics/{issue_number}/png")
@@ -658,17 +911,28 @@ async def get_issue_original(issue_number: int, original: str):
 @app.get("/api/comics/{issue_number}/bin")
 async def get_issue_bin(issue_number: int):
     path = COMICS_DIR / f"issue_{issue_number:04d}.bin"
-    if not path.exists():
+    try:
+        data = await asyncio.to_thread(_read_bin, path)
+    except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"Issue #{issue_number} BIN not found")
-    with open(path, "rb") as f:
-        data = f.read()
     return Response(content=data, media_type="application/octet-stream")
+
+
+COLOR_BIN_PART_BYTES = 48_000  # one quarter of the 192,000-byte Spectra 6 image
+
+
+def _read_bin(path: Path, offset: int = 0, size: int = -1) -> bytes:
+    """`size` bytes of `path` from `offset` (all of it by default). Blocking:
+    handlers call it through asyncio.to_thread so audio keeps flowing."""
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return f.read(size)
 
 
 async def _color_bin_path(issue_number: int) -> Path:
     """Spectra 6 image path (192,000 bytes); built on first request when missing."""
     path = COMICS_DIR / f"issue_{issue_number:04d}_color.bin"
-    if not path.exists():
+    if not await asyncio.to_thread(path.exists):
         try:
             path = await asyncio.to_thread(comic_compositor.write_color_bin, issue_number)
         except FileNotFoundError:
@@ -680,7 +944,8 @@ async def _color_bin_path(issue_number: int) -> Path:
 async def get_issue_color_bin(issue_number: int):
     """Full Spectra 6 image for the E1002 (4 bits per pixel, 192,000 bytes)."""
     path = await _color_bin_path(issue_number)
-    return Response(content=path.read_bytes(), media_type="application/octet-stream")
+    data = await asyncio.to_thread(_read_bin, path)
+    return Response(content=data, media_type="application/octet-stream")
 
 
 @app.get("/api/comics/{issue_number}/color.bin/{part}")
@@ -692,9 +957,9 @@ async def get_issue_color_bin_part(issue_number: int, part: int):
     """
     if part < 0 or part > 3:
         raise HTTPException(status_code=404, detail=f"color.bin part {part} out of range")
-    data = (await _color_bin_path(issue_number)).read_bytes()
-    start = part * 48_000
-    return Response(content=data[start:start + 48_000], media_type="application/octet-stream")
+    path = await _color_bin_path(issue_number)
+    data = await asyncio.to_thread(_read_bin, path, part * COLOR_BIN_PART_BYTES, COLOR_BIN_PART_BYTES)
+    return Response(content=data, media_type="application/octet-stream")
 
 
 @app.get("/api/transcripts/recent")
@@ -747,7 +1012,7 @@ async def regenerate_issue(issue_number: int, reuse_panels: bool = True):
             except Exception as e:
                 logger.error(f"Regenerating issue #{issue_number} failed: {e}")
 
-    asyncio.create_task(rerender())
+    spawn(rerender(), name=f"regenerate:{issue_number}")
     return {
         "status": "regenerating",
         "issue_number": issue_number,
@@ -772,8 +1037,6 @@ async def simulate_speech_dialogue(payload: Dict[str, Any]):
     
     pipelines.for_device(DEFAULT_DEVICE_ID).vad.reset_silence()
 
-    # Same path as real speech: scramble, then mine; only mined rows are stored
-    from server.privacy.pos_scrambler import scramble_text
-    scrambled = await asyncio.to_thread(scramble_text, text, settings.POS_SCRAMBLE_RATE)
-    await mine_and_store(scrambled, time.time(), duration, DEFAULT_DEVICE_ID)
+    # Same gate as real speech: scramble, then mine; only mined rows are stored
+    await _intake().ingest_text(text, time.time(), duration, DEFAULT_DEVICE_ID)
     return {"status": "simulated"}

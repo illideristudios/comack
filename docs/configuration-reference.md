@@ -17,20 +17,40 @@ Grouped like `.env.example`.
   response includes a note when that is the case.
 - **Validation.** Invalid values fail startup — or the PATCH — with a readable
   message naming the variable and rejected value, e.g.
-  `COMIC_MIN_MINUTES = 5000: Value error, COMIC_MIN_MINUTES (5000) must not exceed COMIC_MAX_MINUTES (1440)`.
-- **Hot vs restart.** `restart`-marked fields are bound when the process (or a
-  cached model) starts; PATCH accepts and persists them but flags them
-  `restart_required`. Everything else applies immediately (`applied`);
-  cadence/loop fields take effect on their next scheduler tick, and `FLUX_*`
-  fields on the next render (the render pipeline is released between comics).
+  `PORT = 70000: Input should be less than or equal to 65535` or
+  `Value error, COMIC_MIN_MINUTES (5000.0) must not exceed COMIC_MAX_MINUTES (720.0)`.
+- **Hot vs restart.** `restart`-marked fields are bound when the process, a
+  cached model or a device's audio pipeline starts; PATCH accepts and persists
+  them but flags them `restart_required`. Everything else applies immediately
+  (`applied`): cadence/loop fields take effect on their next scheduler tick,
+  `FLUX_*` fields on the next render (the render pipeline is released between
+  comics), and the plugin selectors at the next use of their stage. The
+  Restart column below is the flag `GET /api/config` reports per field as
+  `runtime_adjustable`; a test compares the two.
+- **Relocating data and `.env`.** `COMACK_DATA_DIR` and `COMACK_ENV_FILE`
+  (see [Data & .env locations](#data--env-locations-process-environment-only))
+  move the data directory and the settings file; everything above then applies
+  to the relocated file.
 - **Unknown variables.** Comack-looking env vars that match no setting
-  (`LLM_API_KEY`, a misspelled `COMIC_…`, …) log a warning at startup, with a
+  (`LLM_KEY`, a misspelled `COMIC_…`, …) log a warning at startup, with a
   "did you mean" suggestion when one is close. `DISPLAY_WIDTH`/`HEIGHT` are
   fixed hardware constants and are ignored if set.
-- **Secrets.** Secret-shaped fields (`HF_TOKEN`, `WEB_TOKEN`, `SECRET_PHRASES`)
-  are masked in `GET /api/config` and the settings page; add
+- **Secrets.** Secret-shaped fields (`LLM_API_KEY`, `MINER_LLM_API_KEY`, `FLUX_API_KEY`, `HF_TOKEN`,
+  `WEB_TOKEN`, `SECRET_PHRASES`) are masked in `GET /api/config` and the settings page; add
   `?include_secrets=true` to reveal, or use the settings page's "reveal
   secrets" toggle.
+
+## Data & .env locations (process environment only)
+
+Read once at import from the **real process environment** (systemd unit,
+Compose `environment:`, shell). They decide where `.env` itself lives, so
+writing them in a `.env` file has no effect; they are not settings fields and
+do not appear in `GET /api/config`. Unset or empty keeps the default.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `COMACK_DATA_DIR` | `<repo>/data` | Directory holding `comack.db`, `comics/` and `audio/` (created at startup). Relative paths resolve against the working directory; `~` is expanded. |
+| `COMACK_ENV_FILE` | `<repo>/.env` | The settings file that is read at startup and that the Settings page / `PATCH /api/config` persist to. |
 
 ## Server network bindings
 
@@ -83,7 +103,7 @@ to set here.
   as before.
 
 Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
-`DEVICE_TOKEN` in `crates/comack-core/src/config.rs`) or CLI flags
+`DEVICE_TOKEN` in `firmware/esp/src/secrets.rs`) or CLI flags
 (simulator: `--device-id` / `--device-token`; absent = legacy behavior).
 
 ## LLM (OpenAI-compatible)
@@ -92,8 +112,10 @@ Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
 |---|---|---|---|---|---|
 | `LLM_URL` | str | `""` | — | hot | OpenAI-compatible chat endpoint (llama.cpp, vLLM, Ollama, OpenRouter…), e.g. `http://host:8080/` or `https://openrouter.ai/api/v1`. **Empty disables story mining** — the pipeline stops before mining and no comic is generated. |
 | `LLM_MODEL` | str | `""` | — | hot | Model name sent with each request (llama.cpp ignores it; OpenRouter wants e.g. `anthropic/claude-3.5-sonnet`). |
-| `LLM_API_KEY` | str | `""` | — | hot* | Bearer token for the story LLM endpoint (OpenRouter, OpenAI, …). Sent on every chat call and the connectivity probe when set (masked in GET `/api/config`). Leave empty for local servers that do not authenticate. |
+| `LLM_API_KEY` | str | `""` | — | hot | Bearer token for the story LLM endpoint (OpenRouter, OpenAI, …). Sent on every story call, on miner calls when the miner uses the same server, and on the connectivity probe when set (masked in GET `/api/config`). Leave empty for local servers that do not authenticate. |
 | `MINER_LLM_URL` | str | `""` | — | hot | Separate small, fast server for the per-sentence miner pass (empty = `LLM_URL`). |
+| `MINER_LLM_API_KEY` | str | `""` | — | hot | Bearer token for `MINER_LLM_URL` when that is a different server from `LLM_URL` (another scheme, host or port). Such a server is never sent `LLM_API_KEY`; leave this empty to send it no `Authorization` header. Not used when the miner shares `LLM_URL`'s server, which gets `LLM_API_KEY` (masked in GET `/api/config`). |
+| `MINER_LLM_MODEL` | str | `""` | — | hot | Model for miner passes (empty = `LLM_MODEL`). Use a free OpenRouter slug, e.g. `openai/gpt-oss-20b:free`, to keep the story on a paid model. |
 
 ## Hugging Face
 
@@ -106,7 +128,7 @@ Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
 | Setting | Type | Default | Bounds | Restart | Meaning |
 |---|---|---|---|---|---|
 | `WHISPER_MODEL_SIZE` | str | `base.en` | — | restart | Model size/name passed to faster-whisper (e.g. `tiny.en`, `base.en`, `small.en`). Sizes and download footprints: [troubleshooting](troubleshooting.md#whisper-model-downloads). |
-| `WHISPER_DEVICE` | str enum | `auto` | `cuda` / `cpu` / `auto` | restart | Device for Whisper. |
+| `WHISPER_DEVICE` | str enum | `auto` | `cuda` / `cpu` / `auto` | restart | Device for Whisper. `auto` lets faster-whisper choose, which is the GPU when one is usable (a GPU that fails to load or to transcribe is given up for the CPU; an explicit `cuda` is not); set `cpu` to keep VRAM for local rendering and a local LLM (`presets/local-gpu.env` does). |
 | `WHISPER_MIN_AVG_LOGPROB` | float | `-1.0` | ≤ 0 | hot | Skip transcribed segments with avg logprob below this (hallucination filter). |
 | `WHISPER_MAX_COMPRESSION` | float | `2.4` | ≥ 0 | hot | Skip segments whose compression ratio exceeds this (too repetitive). |
 | `WHISPER_MAX_NO_SPEECH` | float | `0.6` | 0–1 | hot | Skip segments that are probably not speech (above this) AND low-confidence. |
@@ -117,8 +139,8 @@ Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
 |---|---|---|---|---|---|
 | `SNEAKY_SILENCE_SECONDS` | float | `0` | 0–86400 | hot | Sneaky mode: seconds of room silence before a new comic is shown (0 = show as soon as rendered). |
 | `SECRET_PHRASES` | list of str (comma-separated) | `alpha protocol` | — | hot | Spoken phrases that force an immediate refresh (comma-separated, case-insensitive; also masked as secret-shaped). Accepts a JSON list too. |
-| `COMIC_MIN_MINUTES` | float | `5` | 0–10080 | hot | Never generate a new comic sooner than this many minutes after the last. Must be ≤ `COMIC_MAX_MINUTES` (validated as a pair). |
-| `COMIC_MAX_MINUTES` | float | `1440` | 0–10080 | hot | Never wait longer than this many minutes between comics (1 day default). |
+| `COMIC_MIN_MINUTES` | float | `60` | 0–10080 | hot | Never generate a new comic sooner than this many minutes after the last (about one an hour). Must be ≤ `COMIC_MAX_MINUTES` (validated as a pair). |
+| `COMIC_MAX_MINUTES` | float | `720` | 0–10080 | hot | Force a comic after this many minutes even with few room notes (12 hours by default). |
 | `DEFAULT_LINES_WANTED` | int | `8` | 1–30 | hot | How many scrambled lines each comic should collect (feeds the LLM prompt). |
 | `PROCESS_INTERVAL_MINUTES` | float | `2` | 0.1–1440 | hot | Buffered speech is transcribed, scrambled and mined this often (trigger phrases check continuously). |
 
@@ -167,6 +189,60 @@ show up in `/api/prompts` like local renders do. Empty `FLUX_API_URL` is the
 unchanged local path. The Docker image still ships the AI stack this round;
 slimming it for remote-only installs is future work.
 
+## Pipeline stages (plugins) & demo mode
+
+| Setting | Type | Default | Bounds | Restart | Meaning |
+|---|---|---|---|---|---|
+| `DEMO_MODE` | bool | `false` | — | hot | Run the whole pipeline on canned, offline stand-ins (no LLM, GPU or network): every stage selector left on `auto` resolves to its demo plugin. Changing it swaps the stages at once; the canned room transcript is seeded only when a server *starts* in demo mode with no room notes or comics yet, so start that way to get a first comic without any input. `./scripts/demo.sh` does, with its own settings file and data directory. |
+| `STT_BACKEND` | str (plugin name) | `auto` | — | hot | Speech-to-text plugin. `auto` = Whisper when it loads, canned stand-in phrases when it does not (the demo plugin with `DEMO_MODE=true`). `whisper` = Whisper or nothing — the setting for a real deployment, and what the shipped presets use. |
+| `MINER_BACKEND` | str (plugin name) | `auto` | — | hot | Room-note miner plugin. `auto` = the LLM miner (the demo plugin with `DEMO_MODE=true`). |
+| `STORY_BACKEND` | str (plugin name) | `auto` | — | hot | Story writer plugin. `auto` = the LLM writer (the canned writer with `DEMO_MODE=true`). |
+| `IMAGE_BACKEND` | str (plugin name) | `auto` | — | hot | Panel image generator plugin. `auto` = the `FLUX_*` path: remote API when `FLUX_API_URL` is set, else local diffusers (the stub artist with `DEMO_MODE=true`). |
+
+With every selector on `auto` and `DEMO_MODE=false` — the defaults — the
+server behaves exactly as it did before these settings existed.
+
+- **Accepted names.** `auto`, plus every plugin installed for the stage:
+  the built-ins and any third-party package's entry points. `GET /api/config`
+  lists them as the field's `choices`, and `GET /api/plugins` shows where each
+  comes from and which one every stage resolved to. Names are
+  case-insensitive. [plugins.md](plugins.md) has the built-in list.
+- **Changing one on a running server.** The Settings page and `PATCH
+  /api/config` apply a selector or `DEMO_MODE` at the next use of the stage:
+  the next speech segment, mining pass or comic. Work already in flight
+  finishes with the plugin it started with.
+- **A name that is not installed.** `PATCH /api/config` rejects it (HTTP 400)
+  with the installed names and the closest match. Written in `.env` or the
+  environment, it **disables that stage only**: the server starts, logs an
+  error such as `The image stage cannot run: IMAGE_BACKEND=stubb: No image
+  plugin named 'stubb'. Available: auto, diffusers, openai, stub. Did you mean
+  'stub'?`, and lists it under `stage_errors` in `GET /api/status` and `GET
+  /api/plugins`. Choose a valid name on the Settings page, or fix the line and
+  restart.
+
+**Plugin options.** A plugin's own options are passed with the convention
+`COMACK_PLUGIN_<NAME>_<KEY>`: with the example plugin installed,
+`COMACK_PLUGIN_CHECKERBOARD_SQUARE=12` hands `square="12"` to the plugin named
+`checkerboard`. They are read from the settings file and the process
+environment each time the stages are built. These variables are not settings
+fields: they are never validated here, never reported as unknown, and not
+shown by `GET /api/config`. The built-in plugins take no options; they read
+the `LLM_*`, `WHISPER_*` and `FLUX_*` settings.
+
+## Voice activity & audio buffering
+
+| Setting | Type | Default | Bounds | Restart | Meaning |
+|---|---|---|---|---|---|
+| `VAD_ENERGY_THRESHOLD` | float | `650.0` | ≥ 0 | restart | Energy level above which an audio frame counts as speech (raise it in a noisy room). A device's audio pipeline keeps the value it was built with. |
+| `VAD_SPEECH_PAD_SECONDS` | float | `0.8` | ≥ 0 | restart | Seconds of trailing silence before a speech segment is closed. Bound like the threshold. |
+| `MAX_BUFFERED_SPEECH_SECONDS` | float | `0` | ≥ 0 | hot | Cap on speech held in memory between processing passes, in seconds; the oldest audio is dropped beyond it (`0` = unlimited). Read for every speech segment. |
+
+## Rendering
+
+| Setting | Type | Default | Bounds | Restart | Meaning |
+|---|---|---|---|---|---|
+| `COLOR_BIN` | str enum | `eager` | `eager` / `lazy` | hot | When the colour e-paper binary is built: `eager` = with every comic, `lazy` = on first request. Read for every comic. |
+
 ## Display (fixed hardware constants)
 
 `DISPLAY_WIDTH` = 800, `DISPLAY_HEIGHT` = 480 — the reTerminal E1001 panel
@@ -202,11 +278,17 @@ generated from the same settings model, so it cannot drift from this table.
 
 ## Verification notes
 
-Field-by-field, this page was checked against `server/config.py` at commit
-`82360c6` (names, types, defaults, bounds, descriptions) and against
+Field-by-field, this page was checked against `server/config.py` (names,
+types, defaults, bounds, descriptions) and against
 `server/config_api.py` (the restart-required set: `HOST`, `PORT`,
-`WHISPER_MODEL_SIZE`, `WHISPER_DEVICE`, `HF_TOKEN`; the FLUX next-render
-behavior; masking). The paired-bound validators, masking, unknown-var
+`WHISPER_MODEL_SIZE`, `WHISPER_DEVICE`, `HF_TOKEN`, `VAD_ENERGY_THRESHOLD`,
+`VAD_SPEECH_PAD_SECONDS`; the FLUX next-render behavior; masking).
+`tests/test_docs_config_reference.py` fails when a settings field is missing
+from a table here or from `.env.example`, when a documented default differs
+from the code, or when the Restart column differs from that set. Hot
+selector changes, the rejection of an uninstalled plugin name by PATCH and
+the startup failure it causes from the environment were run on a live
+server. The paired-bound validators, masking, unknown-var
 warnings, and the `applied` / `restart_required` PATCH responses were
 exercised live on a running server, as were `GET /api/config` and the
 settings page. `.env.example` was diffed against this table field by field.

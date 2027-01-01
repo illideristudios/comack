@@ -4,10 +4,15 @@ Assembles comic pages from common layouts (LAYOUTS), renders speech balloons, na
 and sound effects, then applies Floyd-Steinberg error-diffusion dithering.
 Outputs both PNG preview and 48,000-byte 1-bit packed binary for the reTerminal E1001.
 """
+import math
+import os
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from server.config import settings, COMICS_DIR
+from server.generation import runtime
+from server.generation.ports import ImageGenerator, PanelRequest
 from server.layouts import LAYOUTS, resolve_layout
 from server.render.dither_spectra6 import dither_spectra6
 from server.render.lettering import draw_lettering, get_font
@@ -15,6 +20,7 @@ from server.render.panel_prompt import normalize_text_anchor
 
 WIDTH = settings.DISPLAY_WIDTH   # 800
 HEIGHT = settings.DISPLAY_HEIGHT # 480
+_TILE_MARGIN = 2
 
 
 def fit_cover(image: Image.Image, size: Tuple[int, int]) -> Image.Image:
@@ -55,8 +61,77 @@ def dither_to_1bit_monochrome(image: Image.Image) -> Tuple[Image.Image, bytes]:
     return dithered, dithered.tobytes()
 
 
+_color_bin_locks: Dict[Path, threading.Lock] = {}
+_color_bin_locks_guard = threading.Lock()
+
+
+def _color_bin_lock(out: Path) -> threading.Lock:
+    """One lock per colour bin: two requests for an issue must not both dither it."""
+    with _color_bin_locks_guard:
+        return _color_bin_locks.setdefault(out, threading.Lock())
+
+
+def _issue_stem(issue_number: int) -> Path:
+    return COMICS_DIR / f"issue_{issue_number:04d}"
+
+
+def color_bin_source(issue_number: int) -> Optional[Path]:
+    """The page a colour bin is dithered from: the saved full-color page, else the 1-bit
+    page for issues that predate it, else None."""
+    stem = _issue_stem(issue_number)
+    return next((p for p in (Path(f"{stem}_color.png"), Path(f"{stem}.png")) if p.exists()), None)
+
+
+def _is_newer(out: Path, source: Path) -> bool:
+    return out.exists() and out.stat().st_mtime_ns > source.stat().st_mtime_ns
+
+
+def _write_atomically(out: Path, data: bytes) -> None:
+    """Readers see the old file or the new one, never a partial write."""
+    partial = out.with_name(out.name + ".tmp")
+    partial.write_bytes(data)
+    os.replace(partial, out)
+
+
+def build_color_bin(issue_number: int, *, force: bool = False) -> Path:
+    """Write the 192,000-byte Spectra 6 image (4 bits per pixel) for the E1002 and return its
+    path. A bin already newer than its page is kept unless `force`; concurrent calls for one
+    issue dither once."""
+    out = Path(f"{_issue_stem(issue_number)}_color.bin")
+    with _color_bin_lock(out):
+        source = color_bin_source(issue_number)
+        if source is None:
+            raise FileNotFoundError(f"Issue #{issue_number} has no page to dither")
+        if not force and _is_newer(out, source):
+            return out
+        with Image.open(source) as page:
+            _, packed = dither_spectra6(page)
+        assert len(packed) == WIDTH * HEIGHT // 2, f"Color bin must be 192000, got {len(packed)}"
+        _write_atomically(out, packed)
+        return out
+
+
+def discard_color_bin(issue_number: int) -> None:
+    """Drop an issue's colour bin (its page changed); the next request rebuilds it."""
+    out = Path(f"{_issue_stem(issue_number)}_color.bin")
+    with _color_bin_lock(out):
+        out.unlink(missing_ok=True)
+
+
+def _tile_box(pts: List[Tuple[float, float]]) -> Tuple[int, int, int, int]:
+    """The page rectangle a panel is drawn in: the quad's bounding box plus a little room,
+    kept on the page. The margin of empty mask makes filtering the tile give exactly what
+    filtering the whole page would (a filter repeats the edge pixel outward)."""
+    xs, ys = [x for x, _ in pts], [y for _, y in pts]
+    return (max(0, math.floor(min(xs)) - _TILE_MARGIN), max(0, math.floor(min(ys)) - _TILE_MARGIN),
+            min(WIDTH, math.ceil(max(xs)) + 1 + _TILE_MARGIN), min(HEIGHT, math.ceil(max(ys)) + 1 + _TILE_MARGIN))
+
+
 class ComicCompositor:
-    def __init__(self):
+    def __init__(self, image_generator: Optional[ImageGenerator] = None):
+        """`image_generator` draws the panels; None means the configured image stage
+        (server.generation.runtime), looked up for each comic."""
+        self._image_generator = image_generator
         self.banner_height = 28
         self.margin = 8
         self.gutter = 8
@@ -68,7 +143,7 @@ class ComicCompositor:
         Returns: (png_path, bin_path)
 
         When `panel_arts` is provided (same length as panels), those images are
-        pasted with aspect preserved instead of calling FLUX — used to rebuild
+        pasted with aspect preserved instead of calling the image generator — used to rebuild
         a page after a compositor fix without re-billing the image model.
         """
         issue_number = script.get("issue_number", 1)
@@ -88,14 +163,18 @@ class ComicCompositor:
 
         # 3. Each panel is a polygon mask: white under it (an inset's gutter), art inside it shrunk
         #    by half a gutter, then a black ring for the frame
-        from server.render.flux_generator import release_pipeline
+        # A page whose panels are all reused needs no image stage, so a broken one is no obstacle
+        arts = panel_arts or []
+        all_reused = all(i < len(arts) and arts[i] is not None for i in range(len(LAYOUTS[layout_type][1])))
+        generator = None if all_reused else self._generator()
         art_style = script.get("art_style") or ""
         try:
             originals = self._draw_panels(
                 canvas, layout_type, panels, left, top, area_w, area_h, h,
-                art_style=art_style, panel_arts=panel_arts)
-        finally:  # also when a panel gives up (PanelArtFailed): the pipeline holds ~17 GB of RAM
-            release_pipeline()
+                art_style=art_style, panel_arts=panel_arts, generator=generator)
+        finally:  # also when a panel gives up (PanelArtFailed): a local pipeline holds ~17 GB of RAM
+            if generator is not None:
+                generator.release()
 
         # 4. Keep the originals: each panel's art as the model made it, and the full-color page
         #    before halftoning (so a better halftoner or display can redo the page later)
@@ -116,22 +195,34 @@ class ComicCompositor:
         bin_path = COMICS_DIR / f"issue_{issue_number:04d}.bin"
         dithered_img.save(png_path)
         bin_path.write_bytes(bin_bytes)
-        self.write_color_bin(issue_number)
+        self._refresh_color_bin(issue_number)
         return png_path, bin_path
 
-    def write_color_bin(self, issue_number: int) -> Path:
+    def check_ready(self) -> None:
+        """Blocking. Raises when the image stage cannot draw at all: it cannot be built, or its
+        own optional `check_ready()` says so. Asked before a script is written for the page."""
+        check = getattr(self._generator(), "check_ready", None)
+        if callable(check):
+            check()
+
+    def _generator(self) -> ImageGenerator:
+        if self._image_generator is not None:
+            return self._image_generator
+        return runtime.stages().image
+
+    def _refresh_color_bin(self, issue_number: int) -> None:
+        """The issue's page was just (re)written. COLOR_BIN='eager' dithers its colour bin now;
+        'lazy' leaves that to the first request and only drops the bin of the old page."""
+        if getattr(settings, "COLOR_BIN", "eager") == "lazy":
+            discard_color_bin(issue_number)
+        else:
+            self.write_color_bin(issue_number, force=True)
+
+    def write_color_bin(self, issue_number: int, force: bool = False) -> Path:
         """The 192,000-byte Spectra 6 image (4 bits per pixel) for the E1002, dithered from the saved
-        full-color page, else from the 1-bit page for issues that predate it."""
-        stem = COMICS_DIR / f"issue_{issue_number:04d}"
-        source = next((p for p in (Path(f"{stem}_color.png"), Path(f"{stem}.png")) if p.exists()), None)
-        if source is None:
-            raise FileNotFoundError(f"Issue #{issue_number} has no page to dither")
-        with Image.open(source) as page:
-            _, packed = dither_spectra6(page)
-        assert len(packed) == WIDTH * HEIGHT // 2, f"Color bin must be 192000, got {len(packed)}"
-        out = Path(f"{stem}_color.bin")
-        out.write_bytes(packed)
-        return out
+        full-color page, else from the 1-bit page for issues that predate it. Does nothing when
+        the bin is already newer than that page, unless `force`."""
+        return build_color_bin(issue_number, force=force)
 
     def _draw_header(self, img: Image.Image, script: Dict[str, Any]):
         """The black banner: series title, issue number within the series, issue title."""
@@ -162,7 +253,7 @@ class ComicCompositor:
                 if page.mode == "1":
                     Path(f"{stem}.bin").write_bytes(page.tobytes())
         if Path(f"{stem}_color.png").exists():
-            self.write_color_bin(script["issue_number"])
+            self._refresh_color_bin(script["issue_number"])
 
     @staticmethod
     def load_saved_panel_arts(issue_number: int, panel_count: int) -> Optional[List[Image.Image]]:
@@ -177,35 +268,50 @@ class ComicCompositor:
         return arts
 
     def _draw_panels(self, canvas, layout_type, panels, left, top, area_w, area_h, h,
-                     art_style: str = "",
-                     panel_arts: Optional[List[Optional[Image.Image]]] = None) -> List[Optional[Image.Image]]:
+                     *, art_style: str, panel_arts: Optional[List[Optional[Image.Image]]],
+                     generator: Optional[ImageGenerator]) -> List[Optional[Image.Image]]:
         """Draws every panel; returns each panel's original model art (None for procedural art)."""
         originals = []
         for i, quad in enumerate(LAYOUTS[layout_type][1]):
             panel_data = panels[i] if i < len(panels) else {}
             pts = [(left + fx * area_w, top + fy * area_h) for fx, fy in quad]
-            outer = Image.new("L", (WIDTH, HEIGHT), 0)
-            ImageDraw.Draw(outer).polygon(pts, fill=255)
-            canvas.paste((255, 255, 255), mask=outer)
-            inner = outer.filter(ImageFilter.MinFilter(self.gutter + 1))
-            # Text goes in the largest upright box inside the quad, so slanted edges don't clip it
-            (tlx, tly), (trx, try_), (brx, bry), (blx, bly) = pts
-            text_box = tuple(round(v) for v in (max(tlx, blx) + h, max(tly, try_) + h,
-                                                min(trx, brx) - h, min(bly, bry) - h))
-            layer = Image.new("RGB", (WIDTH, HEIGHT), (255, 255, 255))
             reuse = panel_arts[i] if panel_arts and i < len(panel_arts) else None
-            originals.append(self._render_panel(
-                layer, ImageDraw.Draw(layer), inner.getbbox(), text_box, panel_data, i,
-                art_style=art_style, reuse_art=reuse))
-            canvas.paste(layer, mask=inner)
-            canvas.paste((0, 0, 0), mask=ImageChops.subtract(inner, inner.filter(ImageFilter.MinFilter(7))))
+            originals.append(self._draw_panel(
+                canvas, pts, h, panel_data, i, art_style=art_style, reuse_art=reuse, generator=generator))
         return originals
+
+    def _draw_panel(self, canvas: Image.Image, pts: List[Tuple[float, float]], h: int,
+                    panel_data: Dict[str, Any], index: int, art_style: str,
+                    reuse_art: Optional[Image.Image],
+                    generator: Optional[ImageGenerator]) -> Optional[Image.Image]:
+        """One panel, worked on a tile the size of its bounding box rather than the whole page:
+        white under the quad, the art and lettering clipped to the quad shrunk by half a gutter,
+        then the black frame. Returns the model's original art."""
+        tile = _tile_box(pts)
+        ox, oy = tile[:2]
+        size = (tile[2] - ox, tile[3] - oy)
+        outer = Image.new("L", size, 0)
+        ImageDraw.Draw(outer).polygon([(x - ox, y - oy) for x, y in pts], fill=255)
+        canvas.paste((255, 255, 255), tile, mask=outer)
+        inner = outer.filter(ImageFilter.MinFilter(self.gutter + 1))
+        # Text goes in the largest upright box inside the quad, so slanted edges don't clip it
+        (tlx, tly), (trx, try_), (brx, bry), (blx, bly) = pts
+        text_box = (round(max(tlx, blx) + h) - ox, round(max(tly, try_) + h) - oy,
+                    round(min(trx, brx) - h) - ox, round(min(bly, bry) - h) - oy)
+        layer = Image.new("RGB", size, (255, 255, 255))
+        original = self._render_panel(
+            layer, ImageDraw.Draw(layer), inner.getbbox(), text_box, panel_data, index,
+            art_style=art_style, reuse_art=reuse_art, generator=generator)
+        canvas.paste(layer, tile, mask=inner)
+        frame = ImageChops.subtract(inner, inner.filter(ImageFilter.MinFilter(7)))
+        canvas.paste((0, 0, 0), tile, mask=frame)
+        return original
 
     def _render_panel(self, canvas: Image.Image, draw: ImageDraw.ImageDraw,
                       box: Tuple[int, int, int, int], text_box: Tuple[int, int, int, int],
-                      panel_data: Dict[str, Any], index: int,
-                      art_style: str = "",
-                      reuse_art: Optional[Image.Image] = None) -> Optional[Image.Image]:
+                      panel_data: Dict[str, Any], index: int, *, art_style: str,
+                      reuse_art: Optional[Image.Image],
+                      generator: Optional[ImageGenerator]) -> Optional[Image.Image]:
         """Render illustration (filling box), then narrator box, speech balloons, and SFX (inside text_box).
         The caller clips to the panel shape and draws the frame. Returns the model's original art."""
         x0, y0, x1, y1 = box
@@ -213,29 +319,26 @@ class ComicCompositor:
         p_height = y1 - y0
         anchor = normalize_text_anchor(panel_data.get("text_anchor"))
 
-        # 1. Panel illustration: reuse a saved original, else FLUX (or procedural fallback)
-        from server.render.flux_generator import flux_generator
-        flux_img = reuse_art
-        if flux_img is None:
-            scene_desc = panel_data.get("scene_description", "")
-            flux_img = flux_generator.generate_panel_art(
-                scene_desc, (p_width, p_height), art_style=art_style, text_anchor=anchor)
+        # 1. Panel illustration: reuse a saved original, else the image generator (None from
+        #    it means it cannot draw at all: procedural art)
+        art = reuse_art
+        if art is None:
+            art = generator.generate(PanelRequest(
+                panel_data.get("scene_description", ""), (p_width, p_height),
+                art_style=art_style, text_anchor=anchor))
 
-        if flux_img:
-            canvas.paste(fit_cover(flux_img, (p_width, p_height)), (x0, y0))
+        if art:
+            canvas.paste(fit_cover(art, (p_width, p_height)), (x0, y0))
         else:
             self._render_comic_art(draw, box, panel_data, index)
 
         # Lettering stays in the upright box that fits inside the panel shape
         x0, y0, x1, y1 = text_box
-        p_width = x1 - x0
-        p_height = y1 - y0
-
         tag_font = get_font(10, bold=True)
         draw.text((x1 - 18, y1 - 16), f"P{index + 1}", fill=(0, 0, 0), font=tag_font)
 
         draw_lettering(draw, text_box, panel_data, anchor)
-        return flux_img
+        return art
 
     def _render_comic_art(self, draw: ImageDraw.ImageDraw, box: Tuple[int, int, int, int],
                           panel_data: Dict[str, Any], index: int):

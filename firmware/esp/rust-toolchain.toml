@@ -1,3 +1,6 @@
-# Xtensa needs Espressif's Rust fork; install it with `espup install`.
+# Xtensa needs Espressif's Rust fork. rustup cannot fetch it, so the version
+# is pinned where it is installed: `espup install --toolchain-version 1.100.0.0`
+# locally (firmware/README.md) and the `version` input in
+# .github/workflows/firmware.yml. Keep the two in step.
 [toolchain]
 channel = "esp"
