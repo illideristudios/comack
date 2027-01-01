@@ -298,9 +298,10 @@ or reconnects, and that button presses and comic fetches still respond.
   component's logging was not audited.
 - **Erasing.** Before handing a device on, wipe the whole flash (stored
   config and firmware image) with `espflash erase-flash`, then revoke the
-  Tailscale auth key and the device token on their servers. Holding all
-  three buttons for 10 s only reopens the portal to overwrite the stored
-  config; it is not a secure erase.
+  Tailscale auth key in the Tailscale admin console. The Comack server has
+  no way to revoke a device token, so a token read off the board stays
+  valid there. Holding all three buttons for 10 s only reopens the portal
+  to overwrite the stored config; it is not a secure erase.
 
 ## Board wiring
 
