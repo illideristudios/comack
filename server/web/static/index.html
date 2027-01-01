@@ -6,7 +6,7 @@
   <title>Comack — your room’s comic strip</title>
   <!-- no favicon file: an empty one stops the browser asking for /favicon.ico (404) -->
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/css/app.css?v=views-2">
+  <link rel="stylesheet" href="/static/css/app.css?v=views-3">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     // The Tailwind theme is built from the tokens in css/app.css, so utility
@@ -100,26 +100,26 @@
   <script type="importmap">
 {
     "imports": {
-      "/static/js/a11y.js": "/static/js/a11y.js?v=views-2",
-      "/static/js/api.js": "/static/js/api.js?v=views-2",
-      "/static/js/arc-bible.js": "/static/js/arc-bible.js?v=views-2",
-      "/static/js/auth.js": "/static/js/auth.js?v=views-2",
-      "/static/js/dom.js": "/static/js/dom.js?v=views-2",
-      "/static/js/lightbox.js": "/static/js/lightbox.js?v=views-2",
-      "/static/js/main.js": "/static/js/main.js?v=views-2",
-      "/static/js/notes.js": "/static/js/notes.js?v=views-2",
-      "/static/js/notices.js": "/static/js/notices.js?v=views-2",
-      "/static/js/poller.js": "/static/js/poller.js?v=views-2",
-      "/static/js/reader-model.js": "/static/js/reader-model.js?v=views-2",
-      "/static/js/settings-groups.js": "/static/js/settings-groups.js?v=views-2",
-      "/static/js/token-prompt.js": "/static/js/token-prompt.js?v=views-2",
-      "/static/js/views/archive.js": "/static/js/views/archive.js?v=views-2",
-      "/static/js/views/dashboard.js": "/static/js/views/dashboard.js?v=views-2",
-      "/static/js/views/devices.js": "/static/js/views/devices.js?v=views-2",
-      "/static/js/views/onboarding.js": "/static/js/views/onboarding.js?v=views-2",
-      "/static/js/views/reader.js": "/static/js/views/reader.js?v=views-2",
-      "/static/js/views/settings.js": "/static/js/views/settings.js?v=views-2",
-      "/static/js/ws.js": "/static/js/ws.js?v=views-2"
+      "/static/js/a11y.js": "/static/js/a11y.js?v=views-3",
+      "/static/js/api.js": "/static/js/api.js?v=views-3",
+      "/static/js/arc-bible.js": "/static/js/arc-bible.js?v=views-3",
+      "/static/js/auth.js": "/static/js/auth.js?v=views-3",
+      "/static/js/dom.js": "/static/js/dom.js?v=views-3",
+      "/static/js/lightbox.js": "/static/js/lightbox.js?v=views-3",
+      "/static/js/main.js": "/static/js/main.js?v=views-3",
+      "/static/js/notes.js": "/static/js/notes.js?v=views-3",
+      "/static/js/notices.js": "/static/js/notices.js?v=views-3",
+      "/static/js/poller.js": "/static/js/poller.js?v=views-3",
+      "/static/js/reader-model.js": "/static/js/reader-model.js?v=views-3",
+      "/static/js/settings-groups.js": "/static/js/settings-groups.js?v=views-3",
+      "/static/js/token-prompt.js": "/static/js/token-prompt.js?v=views-3",
+      "/static/js/views/archive.js": "/static/js/views/archive.js?v=views-3",
+      "/static/js/views/dashboard.js": "/static/js/views/dashboard.js?v=views-3",
+      "/static/js/views/devices.js": "/static/js/views/devices.js?v=views-3",
+      "/static/js/views/onboarding.js": "/static/js/views/onboarding.js?v=views-3",
+      "/static/js/views/reader.js": "/static/js/views/reader.js?v=views-3",
+      "/static/js/views/settings.js": "/static/js/views/settings.js?v=views-3",
+      "/static/js/ws.js": "/static/js/ws.js?v=views-3"
     }
   }
   </script>
@@ -246,8 +246,8 @@
           </div>
 
           <div class="p-3 rounded-xl bg-[var(--ink)]/70 border border-[var(--line)] text-xs text-[var(--mist)] space-y-1.5 leading-relaxed">
-            <div>The mic streams audio to this server only.</div>
-            <div>Raw speech is thrown away — only scrambled “room notes” are kept for the story.</div>
+            <div>While a device is connected, its mic streams to this server, which transcribes speech in memory. The audio is not saved.</div>
+            <div>Partly scrambled “room notes” are stored and sent to your configured LLM. Names and facts can survive.</div>
           </div>
 
           <div class="border-t border-[var(--line)] pt-3">
@@ -343,6 +343,6 @@
   <div id="token-prompt-root"></div>
   <div id="onboarding-root"></div>
 
-  <script type="module" src="/static/js/main.js?v=views-2"></script>
+  <script type="module" src="/static/js/main.js?v=views-3"></script>
 </body>
 </html>

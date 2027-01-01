@@ -369,3 +369,15 @@ def test_a_reveal_pushed_to_a_hidden_tab_loads_nothing_until_it_is_seen():
 def test_send_asks_for_fresh_status_straight_away():
     body = function_body(js("views/dashboard.js"), "simulateSpeech")
     assert body.index("/api/test/simulate_speech") < body.index("send({ cmd: 'PING' })")
+
+
+def test_no_page_or_view_overstates_what_scrambling_or_sneaky_mode_do():
+    """Speech is always transcribed while a device is connected, notes go to the
+    LLM, and most words are left alone: no copy may promise otherwise."""
+    false_claims = re.compile(
+        r"nothing is recorded|when sneaky mode is on|implausible to read|keeps only privacy|only scrambled"
+        r"|attribution (is )?impossible|anonymi[sz]ed|before the appliance starts", re.I)
+    for path in [*(STATIC / name for name in PAGES), *(STATIC / "js").rglob("*.js")]:
+        assert not false_claims.findall(path.read_text(encoding="utf-8")), path.name
+    card = (STATIC / "index.html").read_text(encoding="utf-8").split(">Listening<", 1)[1].split("simInput", 1)[0]
+    assert "sent to your configured LLM" in card and "Names and facts can survive" in card

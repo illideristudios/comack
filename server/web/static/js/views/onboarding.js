@@ -193,7 +193,7 @@ export function initOnboarding(config, { onComplete }) {
       subtitle: 'A quick once-through setup. You can change anything later in Settings.',
       children: [
         el('div', { class: 'bg-indigo-950/40 border border-indigo-900 rounded-xl p-4 text-sm text-indigo-200 space-y-2 leading-relaxed' },
-          el('p', {}, 'Comack listens in your room, keeps only privacy-scrambled notes, and turns them into a comic on the e-paper display.'),
+          el('p', {}, 'Comack listens in your room, stores partly scrambled notes of what it hears, and has the LLM you choose turn them into a comic on the e-paper display.'),
           el('p', { class: 'text-indigo-300' }, 'Next: pick how stories and pictures get made, choose a speech model, and confirm you are okay with capture.')),
         el('div', { class: 'grid grid-cols-3 gap-2 text-center text-xs text-gray-400' },
           ...[['Story', 'Writes each issue'], ['Speech', 'Hears the room'], ['Art', 'Draws the panels']].map(([title, text]) =>
@@ -343,19 +343,23 @@ export function initOnboarding(config, { onComplete }) {
     box.addEventListener('change', () => { state.consent = box.checked; syncFooter(); });
     return card({
       title: 'Consent to capture',
-      subtitle: 'One thing to confirm before the appliance starts.',
+      subtitle: 'Setup does not switch listening on: a device that is connected now is already being heard.',
       children: [
         el('div', { class: 'border-2 border-amber-700 bg-amber-950/30 rounded-xl p-4 space-y-3' },
           el('p', { class: 'text-sm text-amber-200 font-bold' }, '\u{1F508} This device listens to the room.'),
           el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
-            'When sneaky mode is on, audio is continuously voice-activity-detected, transcribed by Whisper on this server, and distilled into comics. Everyone who can be heard in this space should know that. Transcripts and panels are stored locally on this machine.'),
-          el('p', { class: 'text-sm text-gray-400 leading-relaxed' },
-            'In default (non-sneaky) mode nothing is recorded until a secret phrase is spoken. Scrambled transcript text is designed to be implausible to read as fact — but the unscrambled text exists on the server.')),
+            'While a device is connected, speech is detected continuously, held in memory and transcribed on this server every few minutes. Everyone who can be heard in this space should know that. The audio and the raw transcript are not saved.'),
+          el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
+            'The transcript is scrambled and sent to the LLM you configured, which may be a hosted service. The lines it writes from it are stored on this server and sent to the LLM again to write each comic.'),
+          el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
+            'Scrambling does not make anyone anonymous. By default only some of the words are swapped, so names and facts can survive.'),
+          el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
+            'Sneaky mode only delays when a finished comic is shown, and a secret phrase only makes the display refresh right away. Neither one turns listening on or off.')),
         // The one label that wraps its control: the whole box is the target.
         el('label', { class: 'flex items-start gap-3 p-4 border border-gray-700 rounded-lg cursor-pointer hover:border-indigo-600' },
           box,
           el('span', { class: 'text-sm text-gray-200' },
-            'I confirm that everyone who can be heard here has been told a Comack appliance is operating, and I want to enable room capture.')),
+            'I confirm that everyone who can be heard here has been told a Comack appliance is operating, and I agree to room capture whenever a device is connected.')),
       ],
     });
   }
