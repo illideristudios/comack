@@ -11,12 +11,18 @@ import time
 import asyncio
 import logging
 import threading
-from typing import Optional, Callable, List, Tuple
+from collections import deque
+from typing import TYPE_CHECKING, Callable, Deque, Optional, Tuple
 from server.audio.vad import SpeechSegment
 from server.privacy.pos_scrambler import scramble_text
 from server.config import settings
 
+if TYPE_CHECKING:
+    from server.generation.ports import SpeechToText
+
 logger = logging.getLogger("comack.transcriber")
+
+_BYTES_PER_SECOND = 32000.0  # 16 kHz, 16-bit mono
 
 # Global reference to faster_whisper model if loaded
 _whisper_model = None
@@ -25,13 +31,27 @@ _model_lock = threading.Lock()  # trigger checks and batches load it from differ
 
 
 # WHISPER_DEVICE -> the (device, compute_type) CTranslate2 is asked for.
-_WHISPER_DEVICES = {"auto": ("auto", "default"), "cuda": ("cuda", "float16"), "cpu": ("cpu", "int8")}
+_CUDA, _CPU = ("cuda", "float16"), ("cpu", "int8")
+_WHISPER_DEVICES = {"cuda": _CUDA, "cpu": _CPU}
+
+
+def _cuda_available() -> bool:
+    """Whether CTranslate2 reports a CUDA device. Probed only when asked (importing this module
+    never imports ctranslate2); no ctranslate2, or a probe that fails, means no."""
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
 
 
 def resolve_whisper_device(setting: str) -> Tuple[str, str]:
-    """(device, compute_type) for a WHISPER_DEVICE setting. "auto" is passed through, so
-    CTranslate2 picks the GPU when there is one; anything unrecognised means CPU."""
-    return _WHISPER_DEVICES.get(str(setting).strip().lower(), _WHISPER_DEVICES["cpu"])
+    """(device, compute_type) for a WHISPER_DEVICE setting. "auto" is the GPU in half precision
+    when CTranslate2 reports one, else int8 on the CPU; anything unrecognised means CPU."""
+    name = str(setting).strip().lower()
+    if name == "auto":
+        return _CUDA if _cuda_available() else _CPU
+    return _WHISPER_DEVICES.get(name, _CPU)
 
 
 def _get_whisper_model():
@@ -131,26 +151,35 @@ class TriggerListener:
 
 
 class Transcriber:
-    """Speech is buffered in memory and transcribed in one batch every few minutes."""
+    """Speech is buffered in memory and transcribed in one batch every few minutes.
 
-    def __init__(self):
-        self._pcm: List[bytes] = []
-        self._start: Optional[float] = None
+    `stt` is the SpeechToText to use; None means the configured default, looked up per call.
+    `max_buffered_seconds` caps the speech held between takes (0 = unlimited); None means
+    settings.MAX_BUFFERED_SPEECH_SECONDS, read per segment.
+    """
+
+    def __init__(self, stt: Optional["SpeechToText"] = None, max_buffered_seconds: Optional[float] = None):
+        self._stt = stt
+        self._max_buffered_seconds = max_buffered_seconds
+        self._segments: Deque[Tuple[bytes, float]] = deque()  # (pcm, timestamp), oldest first
+        self._buffered_bytes = 0
+        self.dropped_seconds = 0.0  # speech discarded by the cap since the last take
 
     def add_segment(self, segment: SpeechSegment):
-        if self._start is None:
-            self._start = segment.timestamp
-        self._pcm.append(segment.pcm_bytes)
+        self._segments.append((segment.pcm_bytes, segment.timestamp))
+        self._buffered_bytes += len(segment.pcm_bytes)
+        self._drop_beyond_cap()
 
     def take(self) -> Optional[Tuple[bytes, float]]:
         """Hand over (and forget) all speech heard since the last take. Call on the event loop."""
-        pcm, start = b"".join(self._pcm), self._start
-        self._pcm, self._start = [], None
-        return (pcm, start) if pcm else None
+        segments, self._segments = self._segments, deque()
+        self._buffered_bytes, self.dropped_seconds = 0, 0.0
+        pcm = b"".join(chunk for chunk, _ in segments)
+        return (pcm, segments[0][1]) if pcm else None
 
     def transcribe_batch(self, pcm: bytes, start: float) -> Optional[Tuple[str, float, float]]:
         """Blocking. Returns (scrambled text, start timestamp, seconds of speech)."""
-        duration = len(pcm) / 32000.0
+        duration = len(pcm) / _BYTES_PER_SECOND
         raw_text = self._transcribe(pcm)
         del pcm
         if not raw_text or not raw_text.strip():
@@ -161,56 +190,41 @@ class Transcriber:
         del raw_text
         return scrambled, start, duration
 
-    def _transcribe(self, pcm_bytes: bytes) -> str:
-        """Internal transcription dispatcher."""
-        model = _get_whisper_model()
-        if model is not None:
-            try:
-                wav_io = io.BytesIO(pcm_to_wav_bytes(pcm_bytes))
-                segments, _ = model.transcribe(wav_io, beam_size=2, language="en")
-                kept, skipped = [], []
-                for s in segments:
-                    why = unreliable(s)
-                    if why:  # scores only: the text is never logged
-                        skipped.append(f"{why} (logprob {s.avg_logprob:.2f}, ratio {s.compression_ratio:.2f}, "
-                                       f"no-speech {s.no_speech_prob:.2f})")
-                    else:
-                        kept.append(s.text.strip())
-                if skipped:
-                    logger.info(f"Skipped {len(skipped)} of {len(skipped) + len(kept)} segments: {'; '.join(skipped)}")
-                return " ".join(kept)
-            except Exception as e:
-                logger.error(f"Error in faster-whisper transcription: {e}")
-                return ""  # a failed transcription is skipped, never replaced
+    def transcribe(self, pcm: bytes) -> str:
+        """Blocking. The raw text of this audio, '' when nothing was heard."""
+        return self._speech_to_text().transcribe(pcm)
 
-        # High quality conversational mock fallback for testing without GPU/faster-whisper
-        return self._generate_fallback_speech(len(pcm_bytes) / 32000.0)
+    def _transcribe(self, pcm_bytes: bytes) -> str:
+        """The former name of transcribe(); batches go through it, so it can be replaced."""
+        return self.transcribe(pcm_bytes)
 
     def _generate_fallback_speech(self, duration_seconds: float) -> str:
-        """Fallback phrase generator proportional to speech duration."""
-        import random
-        short_phrases = [
-            "Wait, did you check the calendar?",
-            "I thought the meeting was at three.",
-            "Can you pass the mug?",
-            "Look at what happened to the server.",
-            "I'm pretty sure we left the lights on.",
-            "What did they say about the deadline?"
-        ]
-        medium_phrases = [
-            "The coffee machine is making that weird sound again, maybe we should unplug it.",
-            "I was looking at the metrics and the CPU usage spiked right around noon.",
-            "We definitely need to order more groceries before tomorrow morning.",
-            "If the package arrives, just leave it on the front porch table."
-        ]
-        long_phrases = [
-            "I was talking to the team earlier and they mentioned the entire schedule is getting pushed back by two weeks because of that unexpected supply chain issue.",
-            "Remember that strange noise outside last night? It turns out the neighbor's raccoon discovered the compost bin again."
-        ]
-        
-        if duration_seconds < 2.0:
-            return random.choice(short_phrases)
-        elif duration_seconds < 5.0:
-            return random.choice(medium_phrases)
-        else:
-            return random.choice(long_phrases)
+        """Legacy name: a canned phrase for that much speech, from the demo STT plugin."""
+        from server.generation.builtin.stt import DemoSTT
+        return DemoSTT().transcribe(bytes(int(duration_seconds * _BYTES_PER_SECOND)))
+
+    def _speech_to_text(self) -> "SpeechToText":
+        if self._stt is not None:
+            return self._stt
+        from server.generation import runtime
+        return runtime.stages().stt
+
+    def _cap_bytes(self) -> float:
+        cap = self._max_buffered_seconds
+        if cap is None:
+            cap = getattr(settings, "MAX_BUFFERED_SPEECH_SECONDS", 0)
+        return (cap or 0) * _BYTES_PER_SECOND
+
+    def _drop_beyond_cap(self):
+        """Forget the oldest segments over the cap; the newest one is always kept."""
+        cap = self._cap_bytes()
+        if cap <= 0:
+            return
+        first_drop = self.dropped_seconds == 0
+        while self._buffered_bytes > cap and len(self._segments) > 1:
+            pcm, _ = self._segments.popleft()
+            self._buffered_bytes -= len(pcm)
+            self.dropped_seconds += len(pcm) / _BYTES_PER_SECOND
+        if first_drop and self.dropped_seconds:
+            logger.warning(f"Buffered speech passed MAX_BUFFERED_SPEECH_SECONDS "
+                           f"({cap / _BYTES_PER_SECOND:g}s): dropping the oldest audio until the next batch.")

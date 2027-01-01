@@ -1,4 +1,6 @@
-"""WHISPER_DEVICE reaches CTranslate2 as configured: 'auto' must not silently mean CPU."""
+"""WHISPER_DEVICE reaches CTranslate2 as configured: 'auto' means the GPU when CTranslate2
+reports one and the previous (cpu, int8) otherwise, never a slower float32 CPU load."""
+import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
@@ -10,8 +12,19 @@ from server.config import settings
 
 
 class TestResolveWhisperDevice(unittest.TestCase):
-    def test_auto_is_passed_through_for_ctranslate2_to_decide(self):
-        self.assertEqual(resolve_whisper_device("auto"), ("auto", "default"))
+    def test_auto_picks_cuda_half_precision_when_ctranslate2_reports_a_gpu(self):
+        with patch.object(transcriber, "_cuda_available", return_value=True):
+            self.assertEqual(resolve_whisper_device("auto"), ("cuda", "float16"))
+
+    def test_auto_keeps_int8_on_a_cpu_only_host(self):
+        with patch.object(transcriber, "_cuda_available", return_value=False):
+            self.assertEqual(resolve_whisper_device("auto"), ("cpu", "int8"))
+
+    def test_explicit_devices_never_probe_for_a_gpu(self):
+        with patch.object(transcriber, "_cuda_available", side_effect=AssertionError("probed")):
+            self.assertEqual(resolve_whisper_device("cuda"), ("cuda", "float16"))
+            self.assertEqual(resolve_whisper_device("cpu"), ("cpu", "int8"))
+            self.assertEqual(resolve_whisper_device("mps"), ("cpu", "int8"))
 
     def test_cuda_uses_half_precision(self):
         self.assertEqual(resolve_whisper_device("cuda"), ("cuda", "float16"))
@@ -21,12 +34,37 @@ class TestResolveWhisperDevice(unittest.TestCase):
 
     def test_spelling_is_forgiven_and_unknown_devices_fall_back_to_cpu(self):
         self.assertEqual(resolve_whisper_device(" CUDA "), ("cuda", "float16"))
-        self.assertEqual(resolve_whisper_device("Auto"), ("auto", "default"))
+        with patch.object(transcriber, "_cuda_available", return_value=True):
+            self.assertEqual(resolve_whisper_device("Auto"), ("cuda", "float16"))
         self.assertEqual(resolve_whisper_device("mps"), ("cpu", "int8"))
 
 
+class TestCudaProbe(unittest.TestCase):
+    def probe_with(self, ctranslate2) -> bool:
+        with patch.dict(sys.modules, {"ctranslate2": ctranslate2}):
+            return transcriber._cuda_available()
+
+    def test_a_reported_cuda_device_counts(self):
+        self.assertTrue(self.probe_with(SimpleNamespace(get_cuda_device_count=lambda: 1)))
+
+    def test_no_cuda_device_means_cpu(self):
+        self.assertFalse(self.probe_with(SimpleNamespace(get_cuda_device_count=lambda: 0)))
+
+    def test_missing_ctranslate2_means_cpu(self):
+        self.assertFalse(self.probe_with(None))  # None in sys.modules makes the import fail
+
+    def test_a_failing_probe_means_cpu(self):
+        def broken():
+            raise RuntimeError("no driver")
+        self.assertFalse(self.probe_with(SimpleNamespace(get_cuda_device_count=broken)))
+
+    def test_importing_the_transcriber_does_not_import_ctranslate2(self):
+        code = "import sys, server.audio.transcriber; sys.exit('ctranslate2' in sys.modules)"
+        self.assertEqual(subprocess.run([sys.executable, "-c", code]).returncode, 0)
+
+
 class TestModelLoading(unittest.TestCase):
-    def load_with(self, device: str):
+    def load_with(self, device: str, cuda: bool = False):
         """Load the model against a fake faster_whisper; returns the WhisperModel calls made."""
         calls = []
 
@@ -38,6 +76,7 @@ class TestModelLoading(unittest.TestCase):
         with patch.dict(sys.modules, {"faster_whisper": fake}), \
                 patch.object(transcriber, "_whisper_model", None), \
                 patch.object(transcriber, "_model_failed", False), \
+                patch.object(transcriber, "_cuda_available", return_value=cuda), \
                 patch.object(settings, "WHISPER_DEVICE", device), \
                 patch.object(settings, "WHISPER_MODEL_SIZE", "tiny.en"), \
                 self.assertLogs("comack.transcriber", level="INFO") as logs:
@@ -45,11 +84,15 @@ class TestModelLoading(unittest.TestCase):
             self.assertIs(transcriber._get_whisper_model(), model)  # loaded once
         return calls, logs.output
 
-    def test_auto_device_is_passed_to_whisper_and_logged(self):
-        calls, logs = self.load_with("auto")
-        self.assertEqual(calls, [("tiny.en", {"device": "auto", "compute_type": "default", "num_workers": 2})])
+    def test_auto_on_a_cpu_only_host_loads_int8_and_is_logged(self):
+        calls, logs = self.load_with("auto", cuda=False)
+        self.assertEqual(calls, [("tiny.en", {"device": "cpu", "compute_type": "int8", "num_workers": 2})])
         self.assertIn("WHISPER_DEVICE=auto", logs[0])
         self.assertIn("tiny.en", logs[0])
+
+    def test_auto_with_a_gpu_loads_cuda_float16(self):
+        calls, _ = self.load_with("auto", cuda=True)
+        self.assertEqual(calls, [("tiny.en", {"device": "cuda", "compute_type": "float16", "num_workers": 2})])
 
     def test_cuda_and_cpu_keep_their_compute_types(self):
         for device, compute_type in (("cuda", "float16"), ("cpu", "int8")):
