@@ -179,13 +179,8 @@ fn main() -> Result<()> {
     // Front buttons; falling-edge interrupts latch presses that arrive
     // while the viewer's loop is blocked (see InterruptButtons).
     let [forward, back, trigger] = button_pins;
-    let mut buttons = InterruptButtons::new(
-        Arc::new(PressLatch::new()),
-        forward,
-        back,
-        trigger,
-    )
-    .context("buttons")?;
+    let mut buttons = InterruptButtons::new(Arc::new(PressLatch::new()), forward, back, trigger)
+        .context("buttons")?;
     // Onboard LED, inverted logic: LOW means on (Seeed board wiki).
     let led = InvertedLed::new(PinDriver::output(pins.gpio6)?);
 
