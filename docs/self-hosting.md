@@ -8,22 +8,26 @@ Three deployment shapes; pick by where rendering happens:
 
 | Shape | Fits | Notes |
 |---|---|---|
-| [Docker Compose](#docker-compose) | "Just run it" on a Linux box | Image includes the full AI stack; settings live in `.env` and survive recreation |
-| [systemd + venv](#systemd-venv--the-local-gpu-profile) | The local-GPU profile: local GPU, models cached, boots with the system | What `deploy_server.sh` sets up |
-| Light server + external APIs | A small box (or laptop) with no GPU; rendering and mining happen elsewhere | `presets/external-api.env`, uvicorn in a venv or tmux |
+| [Docker Compose](#docker-compose) | "Just run it" on a Linux box | Image includes the full AI stack; settings live in `.env`, and settings, data and downloaded models survive recreation |
+| [systemd + venv](#systemd-venv--the-local-gpu-profile) | A machine that should start Comack at boot, typically the one with the GPU | What `scripts/setup.sh` sets up |
+| Light server + external APIs | A small box (or laptop) with no GPU; rendering and mining happen elsewhere | `presets/external-api.env`, `python -m server` in a venv or tmux |
 
-Verification status for this page, stated up front: `docker compose config`
-was **executed** against this repo's compose file (Compose v5.6.0) — the
-container **build and run were not** (no Docker daemon in the sandbox where
-this was verified). `scripts/setup.sh` was **executed end-to-end** on a clean
-checkout (light core; the second run verified as a no-op, an edited `.env`
-left untouched, and the rendered `comack.service.rendered` free of
-placeholders), `bash -n` and shellcheck 0.10.0 clean. The `--with-tailscale`
-path was **partially exercised**: its already-installed / already-connected
-skips and its installer-failure fallback ran in that sandbox; a real install
-and `tailscale up` did not (no tailnet there). `comack.service` and
-`deploy_server.sh` were **inspected**, not run against a real host. The
-`WEB_TOKEN` behavior was **executed and verified** against a running server.
+(To only look at Comack, none of this is needed: `./scripts/demo.sh` — see
+[installation](installation.md#0-the-one-command-demo).)
+
+Verification status for this page, stated up front. **Not executed:** a
+`docker build` or container run, and installing or starting the unit on a real
+systemd host. **Executed by the test suite** (`tests/test_ops_files.py`, with
+stand-in tools on `PATH`): `scripts/setup.sh` rendering the unit in a
+throwaway checkout (real user and paths, no placeholders, `--no-systemd`,
+`--dev`, an existing `.env` left untouched); `deploy_server.sh` (usage errors,
+dry run, confirmation, and that it syncs its own directory); static checks of
+`comack.service`, the `Dockerfile` and `.dockerignore`; `bash -n` and
+shellcheck on every script. The `--with-tailscale` path was **partially
+exercised** earlier: its already-installed / already-connected skips and its
+installer-failure fallback ran; a real install and `tailscale up` did not.
+The `WEB_TOKEN` behavior was **executed and verified** against a running
+server.
 
 ## Docker compose
 
@@ -34,23 +38,31 @@ docker compose up -d --build
 # Dashboard: http://localhost:8000/
 ```
 
-What you get (from `docker-compose.yml`, validated with
-`docker compose config`):
+What you get (from `docker-compose.yml` and the [Dockerfile](../Dockerfile)):
 
-- **`build: .`** — [Dockerfile](../Dockerfile) builds `python:3.11-slim`,
-  installs `requirements.txt`, which carries the **full AI stack**
-  (torch, diffusers, faster-whisper) on top of the light core. First comic
-  downloads the configured image model (SD-Turbo by default).
+- **`build: .`** — the image is `python:3.11-slim` plus `requirements.txt`,
+  which carries the **full AI stack** (torch, diffusers, faster-whisper) on
+  top of the light core, plus the `presets/` the onboarding wizard prefills
+  from. Expect a multi-gigabyte image. First comic downloads the configured
+  image model (SD-Turbo by default).
+- **The container runs `python -m server`**, which binds the `HOST` and
+  `PORT` settings. The image pins neither, so `PORT=8001` in `.env` moves the
+  server.
 - **`network_mode: host`** — the server binds the host's ports directly; the
   device streams to the same address the dashboard uses. There is no separate
-  port mapping to edit.
+  port mapping to edit. Host networking publishes ports on **Linux** hosts;
+  Docker Desktop on macOS and Windows does not expose them by default, so use
+  the venv path (or the demo) there.
 - **`./.env` bind-mounted to `/app/.env`** — the container reads its settings
   from the same `.env` a venv install uses, and dashboard edits persist into
   it ([details below](#settings-with-compose)). Create it before the first
   `up` (the `cp` above): if the host file is missing, Docker creates a
   *directory* at that path and the server cannot read its settings.
 - **`./data` bind-mounted to `/app/data`** — comics and the database survive
-  rebuilds and live where you can back them up.
+  rebuilds and live where you can back them up. Downloaded models and the
+  scrambler's NLTK corpus go to `data/cache/` (the image sets `HF_HOME` and
+  `NLTK_DATA` there), so recreating the container does not download them
+  again.
 - **`restart: unless-stopped`**.
 
 ### Settings with compose
@@ -66,42 +78,42 @@ no environment variables of its own, so `.env` is authoritative (a real
 environment variable would still outrank it — see
 [how configuration works](configuration-reference.md#how-configuration-works)).
 
-The compose file validated cleanly with:
-
-```sh
-docker compose config -q   # exit 0 — syntax + schema OK (verified)
-```
+Check the compose file on your machine with `docker compose config -q`
+(exit 0 means the syntax and schema are fine).
 
 ## systemd (venv) — the local-GPU profile
 
-For a GPU machine with models already cached, run the server as a system
-service. [`scripts/setup.sh`](../scripts/setup.sh) does the whole path: it
-creates the venv, installs the light core (`--ai` adds the full
-torch/diffusers/faster-whisper stack of `requirements.txt`), seeds `.env`,
-and renders [`comack.service`](../comack.service) with your user and real
-paths into `comack.service.rendered` — installing it when systemd is
-present, printing the copy commands when not:
+To run the server as a system service,
+[`scripts/setup.sh`](../scripts/setup.sh) does the whole path: it creates the
+venv, installs the light core (`--ai` adds the full
+torch/diffusers/faster-whisper stack), seeds `.env`, and renders
+[`comack.service`](../comack.service) with your user and real paths into
+`comack.service.rendered` — installing it when systemd is present, printing
+the copy commands when not. `--no-systemd` renders the file and stops there:
+no `sudo`, nothing changed outside the checkout.
 
 ```sh
 ./scripts/setup.sh            # add --ai for the local inference stack
+cp presets/local-gpu.env .env # optional: start from a hardware profile instead of the defaults
 sudo systemctl enable --now comack
 journalctl -u comack -f       # watch the startup log
 ```
 
-The rendered unit pins the local-GPU-profile defaults
-(`FLUX_MODEL_ID=black-forest-labs/FLUX.1-schnell` — the GGUF model with
-~10 GB VRAM headroom; use `stabilityai/sd-turbo` on smaller GPUs — plus
-`HF_HUB_OFFLINE=1` because models are expected to be cached already, and
-`SNEAKY_SILENCE_SECONDS=0`). `LLM_URL` and every other setting are read
-from the repo-root `.env`: the unit deliberately does not pin them, so
-edits made in the dashboard's settings page take effect. (Unset
-`HF_HUB_OFFLINE` once when a new model needs downloading.)
+The unit sets no Comack setting. It starts `.venv/bin/python -m server`,
+which binds the `HOST` and `PORT` settings, waits for
+`network-online.target`, and sets only `PYTHONUNBUFFERED=1`. Everything else —
+`LLM_URL`, the image model, the silence gate — is read from the repo-root
+`.env`, so edits made in the dashboard's settings page take effect. A fresh
+install can download its models: the unit does not set `HF_HUB_OFFLINE`.
+(Once models are cached you may add `Environment=HF_HUB_OFFLINE=1` yourself
+to skip the per-load revision check; remove it when a new model needs
+downloading.)
 
-Real environment variables in the unit **win over `.env`**: the pins above
-are the only ones. If you later edit a pinned setting in the dashboard and
-it "doesn't take", that pin is why — edit the unit (edit `comack.service`,
-re-run `scripts/setup.sh`, re-install the rendered file), then
-`daemon-reload` + `restart`.
+Real environment variables in a unit **win over `.env`**. If you add an
+`Environment=` line for a setting and a later dashboard edit "doesn't take",
+that line is why — remove it (edit `comack.service`, re-run
+`scripts/setup.sh`, re-install the rendered file), then `daemon-reload` +
+`restart`.
 
 ## Deploying to a remote host
 
@@ -109,22 +121,27 @@ re-run `scripts/setup.sh`, re-install the rendered file), then
 you control — a LAN name, IP, or Tailscale hostname:
 
 ```sh
-./deploy_server.sh comack@myhost.tail1234.ts.net /home/comack/comack
+./deploy_server.sh --dry-run comack@myhost.tail1234.ts.net /home/comack/comack   # show what would be copied
+./deploy_server.sh comack@myhost.tail1234.ts.net /home/comack/comack             # asks before copying; --yes skips the question
 ```
 
-It excludes `.env` (the target's own settings are authoritative there),
-`.venv`, `.git`, `firmware/`, and `data/` (the target builds its own history).
-It prints the follow-up commands (compose, or the systemd path above); it
-does not install anything on the target by itself.
+Both arguments are required; without them the script prints its usage and
+exits. It always syncs the checkout it lives in, whatever directory you call
+it from. It excludes `.env` (the target's own settings are authoritative
+there), `.venv`, `.git`, `firmware/`, `tests/`, local caches, and `data/` (the
+target builds its own history). It prints the follow-up commands (compose, or
+the systemd path above); it does not install anything on the target by
+itself.
 
 ## Tailscale
 
 The device is a native tailnet node (via its vendored MicroLink client) and
-resolves the server by its Tailscale **MagicDNS** name — the compile-time
-default is `localhost`, which only suits the desktop simulator; set your
-server's hostname in `firmware/crates/comack-core/src/config.rs` before
-flashing an ESP target. The rest of this page used to assume Tailscale was
-already set up; this section closes that gap.
+resolves the server by its Tailscale **MagicDNS** name. Give the device that
+name as its server address: in the on-device setup portal, or with
+`scripts/provision-device.sh --server` at the first flash (both are described
+in [firmware/README.md](../firmware/README.md#provisioning-a-device)). With
+no address set the firmware falls back to `localhost`, which only suits the
+desktop simulator.
 
 The one-script path — installs tailscaled with the official installer, then
 joins (key from the `TS_AUTH_KEY` environment variable, a prompt, or the
@@ -146,11 +163,10 @@ sudo tailscale up --auth-key=tskey-auth-… --hostname=my-server
   [login.tailscale.com](https://login.tailscale.com) (`tskey-auth-…`);
   `--auth-key=` lets a headless box join without a browser.
 - **Name the server's node whatever you like** (`--hostname=my-server`) —
-  then set that name as `SERVER.host` in
-  `firmware/crates/comack-core/src/config.rs` and flash the device with it:
-  the value is compiled in (the default, `localhost`, only suits the desktop
-  simulator; a runtime-stored config overrides it once the on-device portal
-  ships). A server that should stay connected indefinitely is also a
+  then enter that name as the device's server address (on-device portal, or
+  `scripts/provision-device.sh --server my-server`). A configuration saved
+  through the portal is stored on the device and wins over the compiled-in
+  fallback. A server that should stay connected indefinitely is also a
   candidate for disabling key expiry in the admin console — a security
   tradeoff, so only for machines you trust.
 - **WEB_TOKEN and the tailnet:** with `WEB_TOKEN` empty, browser-facing

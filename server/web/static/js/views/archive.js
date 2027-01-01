@@ -59,7 +59,7 @@ export function initArchive(section) {
     empty.classList.toggle('hidden', visible.length > 0);
     empty.textContent = issues.length
       ? 'No issues match the current filters.'
-      : 'No comics yet — trigger one with \u201cGenerate Comic Now\u201d or wait for the 30-minute cycle.';
+      : 'No comics yet — tap \u201cNew comic\u201d or wait for the next scheduled one.';
     renderTimeline();
     renderFilters();
     grid.replaceChildren(...visible.map(issueCard));
