@@ -219,5 +219,74 @@ class TestWhisperProbe:
         assert body["detail"]["cached"] is True
 
 
+BAD_KEYS = {
+    "a pasted ellipsis": "sk-secret\u2026zzqq",
+    "an accented letter": "sk-s\u00e9cret-zzqq",
+    "a line break inside": "sk-secret\nX-Injected: zzqq",
+}
+PROBES = {
+    "llm": ("http://llm.local:8080", "LLM_API_KEY"),
+    "image": ("http://render.local:8000", "FLUX_API_KEY"),
+}
+
+
+@pytest.mark.parametrize("probe", PROBES)
+@pytest.mark.parametrize("key", BAD_KEYS.values(), ids=BAD_KEYS.keys())
+class TestApiKeyThatCannotBeSent:
+    """A key that cannot go into an HTTP header is the user's input to fix:
+    not a server error, not a dead endpoint, and never written to the log.
+    No network seam is patched: the real header encoding is what used to raise."""
+
+    def test_reported_as_a_problem_with_the_key_field(self, client, restore_settings, caplog, probe, key):
+        url, setting = PROBES[probe]
+        with caplog.at_level(0):
+            resp = client.post(f"/api/config/test/{probe}", json={"url": url, "api_key": key})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is False
+        assert body["detail"]["invalid_field"] == "api_key"
+        assert body["detail"]["setting"] == setting
+        assert "internal_error" not in body["detail"] and "reachable" not in body["detail"]
+        assert "API key" in body["message"] and setting in body["message"]
+        assert "server-side" not in body["message"] and "Could not reach" not in body["message"]
+
+    def test_key_is_neither_logged_nor_echoed(self, client, restore_settings, caplog, probe, key):
+        url, _ = PROBES[probe]
+        with caplog.at_level(0):
+            resp = client.post(f"/api/config/test/{probe}", json={"url": url, "api_key": key})
+
+        for fragment in ("sk-s", "zzqq"):
+            assert fragment not in caplog.text
+            assert fragment not in resp.text
+
+    def test_saved_key_behind_the_mask_is_checked_too(self, client, restore_settings, caplog, probe, key):
+        url, setting = PROBES[probe]
+        setattr(settings, setting, key)
+        with caplog.at_level(0):
+            resp = client.post(f"/api/config/test/{probe}", json={"url": url, "api_key": config_test.MASKED})
+
+        assert resp.json()["detail"]["invalid_field"] == "api_key"
+        assert "zzqq" not in caplog.text and "zzqq" not in resp.text
+
+
+@pytest.mark.parametrize("probe", PROBES)
+def test_internal_probe_error_never_carries_the_key_into_the_log_or_the_answer(
+        client, restore_settings, monkeypatch, caplog, probe):
+    async def leaky(url, headers=None):
+        raise RuntimeError(f"could not send {headers}")
+
+    monkeypatch.setattr(config_test, "_http_get", leaky)
+    with caplog.at_level(0):
+        resp = client.post(f"/api/config/test/{probe}", json={"url": PROBES[probe][0], "api_key": "sk-topsecret"})
+
+    body = resp.json()
+    assert "RuntimeError" in body["detail"]["internal_error"]
+    assert "sk-topsecret" not in resp.text
+    assert "sk-topsecret" not in caplog.text
+    assert "Connection probe failed internally" in caplog.text
+    assert "leaky" in caplog.text  # the stack is still there to debug with
+
+
 def resp_ok(body):
     return {"ok", "message", "detail"} <= set(body)
