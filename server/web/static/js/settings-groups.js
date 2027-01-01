@@ -14,7 +14,7 @@ export const GROUPS = [
     title: 'Story LLM',
     icon: '\u{1F9E0}',
     blurb: 'Any OpenAI-compatible chat endpoint (llama.cpp, vLLM, Ollama, hosted APIs\u2026). Edit here; Save applies immediately.',
-    fields: ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY', 'MINER_LLM_URL', 'MINER_LLM_MODEL'],
+    fields: ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY', 'MINER_LLM_URL', 'MINER_LLM_MODEL', 'MINER_LLM_API_KEY'],
     test: 'llm',
   },
   {
@@ -77,7 +77,7 @@ export function pluginOrigin(plugin) {
   return release ? `${kind} (${release})` : kind;
 }
 
-function describeStage(stage, info, demoMode) {
+function describeStage(stage, info, demoMode, error) {
   const available = info.available ?? [];
   const running = available.find((plugin) => plugin.name === info.resolved);
   const origin = pluginOrigin(running);
@@ -90,7 +90,8 @@ function describeStage(stage, info, demoMode) {
     resolved: info.resolved,
     origin,
     thirdParty: running?.source === 'entry_point',
-    summary: `Running ${info.resolved} \u2014 ${origin}${viaAuto}`,
+    ...(error ? { error } : {}),
+    summary: error ? `Not working \u2014 ${error}` : `Running ${info.resolved} \u2014 ${origin}${viaAuto}`,
     // "auto" stays a bare choice: it is the selector deferring, whatever it picks.
     optionLabels: Object.fromEntries(available.filter((plugin) => plugin.name !== AUTO)
       .map((plugin) => [plugin.name, `${plugin.name} \u2014 ${pluginOrigin(plugin)}`])),
@@ -100,9 +101,10 @@ function describeStage(stage, info, demoMode) {
 /**
  * The /api/plugins answer keyed by selector setting (STT_BACKEND, …): the
  * stage, the selected and the running plugin, where that plugin comes from,
- * and a label for every installed choice. {} when there is no answer.
+ * why it cannot run (`error`, from stage_errors) if it cannot, and a label for
+ * every installed choice. {} when there is no answer.
  */
 export function describeStages(plugins) {
   return Object.fromEntries(Object.entries(plugins?.stages ?? {}).map(
-    ([stage, info]) => [info.setting, describeStage(stage, info, Boolean(plugins.demo_mode))]));
+    ([stage, info]) => [info.setting, describeStage(stage, info, Boolean(plugins.demo_mode), plugins.stage_errors?.[stage])]));
 }

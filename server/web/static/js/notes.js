@@ -10,12 +10,12 @@ export function pushNote(notes, item, max = NOTES_MAX) {
   return [item, ...notes].slice(0, max);
 }
 
-/** Merge server rows (oldest first) under any notes that already arrived live. */
+/** Merge server rows (oldest first) with the notes already listed, newest (highest id) first. */
 export function seedNotes(rows, live = [], max = NOTES_MAX) {
   const oldestFirst = Array.isArray(rows) ? rows : [];
   const seeded = oldestFirst.reduce((notes, row) => pushNote(notes, row, Infinity), []);
   const fresh = live.filter((n) => !seeded.some((s) => s.id === n.id));
-  return [...fresh, ...seeded].slice(0, max);
+  return [...fresh, ...seeded].sort((a, b) => b.id - a.id).slice(0, max);
 }
 
 export const noteCountLabel = (n) => (n === 1 ? '1 note' : `${n} notes`);

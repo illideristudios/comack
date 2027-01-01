@@ -8,7 +8,7 @@
 import { announce, trapFocus } from './a11y.js';
 import { apiJson } from './api.js';
 import { wireTokenChallenge } from './token-prompt.js';
-import { connect, onConnectionStatus } from './ws.js';
+import { connect, onConnectionStatus, onEvent } from './ws.js';
 import { initDashboard, setConnectionBadge } from './views/dashboard.js';
 import { initArchive } from './views/archive.js';
 import { initSettings } from './views/settings.js';
@@ -45,9 +45,14 @@ for (const tab of tabs) {
 // Identity comes from the server (hostname, bound port, display model) — the
 // header never hardcodes device labels. The same answer says whether the
 // speech stage is making its text up, which the page must not hide.
+let statusAsked = 0;   // several things ask at once: only the last one asked is drawn
+
 async function renderStatus() {
+  statusAsked += 1;
+  const mine = statusAsked;
   try {
     const { identity, stages } = await apiJson('/api/status');
+    if (mine !== statusAsked) return;
     $('identityLine').textContent = `${identity.hostname}:${identity.port} \u2022 ${identity.display}`;
     $('sttFabricatingBanner').hidden = !stages?.stt_fabricating;
   } catch { /* a wrong label is worse than no label */ }
@@ -81,6 +86,10 @@ async function boot() {
     initSettings($('view-settings'), config);
     initDevicesCard($('view-settings'));
     onConnectionStatus(setConnectionBadge);
+    // The speech check can take a while (it may load a model), and a reconnect
+    // may be to a restarted server: read the speech warning again after both.
+    onEvent('STAGES_CHECKED', renderStatus);
+    onEvent('INIT_SNAPSHOT', renderStatus);
     connect();
     renderStatus();
     showView('dashboard');

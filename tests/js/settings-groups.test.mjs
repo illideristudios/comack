@@ -114,6 +114,12 @@ test('a selected plugin that is not installed is called out', () => {
   assert.equal(stages.IMAGE_BACKEND.summary, 'Running gone \u2014 not installed');
 });
 
+test('the miner key sits with the miner URL, and only when the server has it', () => {
+  const llm = (fields) => groupFields(GROUPS, fields).find((g) => g.id === 'llm').fields;
+  assert.deepEqual(llm(fieldsOf('MINER_LLM_URL', 'MINER_LLM_API_KEY')), ['MINER_LLM_URL', 'MINER_LLM_API_KEY']);
+  assert.deepEqual(llm(fieldsOf('MINER_LLM_URL')), ['MINER_LLM_URL']);
+});
+
 test('describeStages tolerates a missing or failed /api/plugins answer', () => {
   assert.deepEqual(describeStages(null), {});
   assert.deepEqual(describeStages({}), {});
