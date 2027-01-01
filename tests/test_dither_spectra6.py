@@ -7,7 +7,9 @@ import hashlib
 import random
 import time
 import unittest
+from unittest.mock import patch
 
+import numpy as np
 from PIL import Image
 
 from server.render import dither_spectra6 as ds
@@ -136,6 +138,47 @@ class TestAgainstReference(unittest.TestCase):
         fast, out = seconds(dither_spectra6, 3)
         self.assertEqual(out[1], ref[1])
         self.assertLess(fast * 3, baseline, f"fast {fast:.3f}s vs reference {baseline:.3f}s")
+
+
+
+class TestBranchesTheFixturesCannotReach(unittest.TestCase):
+    """With the calibrated LUT a near-white pixel is already nearest to white and a near-black
+    one to black, so the preservation flags never change the output (hence the equal goldens),
+    and 8-bit pixels never sit on a LUT bin edge. A stand-in LUT exercises both."""
+
+    def test_preservation_flags_override_the_lut(self):
+        img = Image.new("RGB", (8, 2), (255, 255, 255))
+        img.paste((0, 0, 0), (4, 0, 8, 2))
+        red = np.full_like(ds._LUT_32, 3)   # a LUT that answers red for every colour
+        expected = {(True, True): {0x1, 0x0}, (True, False): {0x1, 0x3},
+                    (False, True): {0x3, 0x0}, (False, False): {0x3}}
+        with patch.object(ds, "_LUT_32", red), patch.object(ds, "_LUT", red.tolist()):
+            for (white, black), seen in expected.items():
+                with self.subTest(white=white, black=black):
+                    fast = dither_spectra6(img, white_preservation=white, black_preservation=black)
+                    ref = ds._dither_reference(img, white_preservation=white, black_preservation=black)
+                    self.assertEqual(set(nibbles(fast[1])), seen)
+                    self.assertEqual(fast[1], ref[1])
+
+    def test_lut_bins_follow_float32_rounding_at_bin_edges(self):
+        # Diffused errors make pixel values arbitrary floats. Right at a bin edge the reference's
+        # float32 arithmetic rounds into the next bin where exact arithmetic would not.
+        scale, half = np.float32(31.0 / 255.0), np.float32(0.5)
+        by_red_bin = [[[r % 6] * 32] * 32 for r in range(32)]   # neighbouring red bins differ
+        rounded_up = 0
+        with patch.object(ds, "_LUT", by_red_bin):
+            for edge in range(1, 32):
+                value = np.float32((edge - 0.5) * 255.0 / 31.0)
+                for _ in range(8):
+                    value = np.nextafter(value, np.float32(0))
+                for _ in range(16):
+                    float32_bin = int(value * scale + half)
+                    rounded_up += float32_bin != int(float(value) * (31.0 / 255.0) + 0.5)
+                    pixel = np.array([[[value, 128, 128]]], dtype=np.float32)
+                    self.assertEqual(ds._dither_indices(pixel, False, False)[0, 0], float32_bin % 6,
+                                     float(value))
+                    value = np.nextafter(value, np.float32(256))
+        self.assertGreater(rounded_up, 0)   # or this test would not be testing the float32 path
 
 
 if __name__ == "__main__":

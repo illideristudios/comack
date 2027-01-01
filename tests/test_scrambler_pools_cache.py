@@ -54,6 +54,15 @@ class TestLazyNltk(unittest.TestCase):
         self.assertIn("averaged_perceptron_tagger_eng", str(raised.exception))
         self.assertIn("offline", str(raised.exception))
 
+    def test_download_error_without_a_message_is_still_reported(self):
+        import nltk
+        with patch.object(nltk.data, "find", side_effect=LookupError("nope")), \
+                patch.object(nltk, "download", side_effect=TimeoutError()), \
+                self.assertLogs("comack.scrambler", level="ERROR"):
+            with self.assertRaises(RuntimeError) as raised:
+                ps._ensure("corpora/brown", "brown")
+        self.assertIn("TimeoutError", str(raised.exception))
+
 
 class TestPoolsCache(unittest.TestCase):
     def setUp(self):

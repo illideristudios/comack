@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Tuple
 logger = logging.getLogger("comack.scrambler")
 
 # nltk takes about a second to import, so it is only imported when first needed.
+
 CACHE_FORMAT = 1  # bump when the way pools are built changes
 
 # Brown corpus tag -> Penn tag (the tagger's tagset). NPS (plural proper nouns) is left out:
@@ -82,7 +83,7 @@ def _ensure(resource: str, package: str):
     try:
         reason = None if nltk.download(package, quiet=True) else "the download failed"
     except Exception as e:
-        reason = str(e)
+        reason = f"{type(e).__name__}: {e}"  # never empty, unlike str(e)
     if reason:
         message = (f"The privacy scrambler needs the nltk resource '{resource}', which is not installed "
                    f"and could not be downloaded ({reason}). With a network connection run "
