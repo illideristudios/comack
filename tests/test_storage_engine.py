@@ -35,10 +35,14 @@ def test_connection_is_closed_after_integrity_error(db, monkeypatch):
     assert db.get_device("kitchen")["name"] == "Kitchen"  # the failed insert rolled back
 
 
-def test_journal_mode_is_wal_and_busy_timeout_set(db):
+def test_journal_mode_is_wal_and_busy_timeout_set(db, monkeypatch):
+    assert st.BUSY_TIMEOUT_MS == 5000
+    # sqlite3.connect's own default timeout is also 5000 ms, so reading 5000
+    # back would pass without the PRAGMA: a distinct value proves it is applied.
+    monkeypatch.setattr(st, "BUSY_TIMEOUT_MS", 4321)
     with st.get_connection() as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 4321
         assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
     conn.close()
 

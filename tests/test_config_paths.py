@@ -55,7 +55,10 @@ def test_COMACK_ENV_FILE_is_read_and_is_where_persist_env_updates_writes(tmp_pat
     env_file = tmp_path / "custom.env"
     env_file.write_text("PORT=9123\n", encoding="utf-8")
     code = PROBE + """
+import os
 from server import config_api
+# A regression must fail here, not write into the developer's real .env.
+assert str(config_api.ENV_FILE) == os.environ["COMACK_ENV_FILE"], config_api.ENV_FILE
 written = config_api.persist_env_updates({"HOST": "127.0.0.1"})
 print(json.dumps({"port": config.settings.PORT, "env_file": str(config.ENV_FILE), "written": str(written)}))
 """
