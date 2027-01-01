@@ -12,7 +12,7 @@ import json
 import os
 from difflib import get_close_matches
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Literal, Mapping
 
 from dotenv import dotenv_values
 from pydantic import Field, ValidationError, field_validator, model_validator
@@ -48,7 +48,8 @@ ENV_FILE = _path_from_env(ENV_FILE_VAR, BASE_DIR / ".env")
 # Recognized environment variables that are NOT settings fields.
 # HF_HUB_OFFLINE is read by huggingface_hub at model load, not by config;
 # the two path overrides are resolved above, before Settings exists.
-KNOWN_EXTERNAL_VARS = {"HF_HUB_OFFLINE", DATA_DIR_VAR, ENV_FILE_VAR}
+PROCESS_ENV_ONLY_VARS = {DATA_DIR_VAR, ENV_FILE_VAR}
+KNOWN_EXTERNAL_VARS = {"HF_HUB_OFFLINE"} | PROCESS_ENV_ONLY_VARS
 # Per-plugin options (COMACK_PLUGIN_<NAME>_<KEY>) belong to whichever plugin
 # <NAME> is: config cannot know their keys, so they are never reported unknown.
 PLUGIN_VAR_PREFIX = "COMACK_PLUGIN_"
@@ -59,11 +60,16 @@ FIXED_VARS = {"DISPLAY_WIDTH", "DISPLAY_HEIGHT"}
 # Env-var name prefixes that mark a variable as "trying to configure Comack".
 # Deliberately excludes HOST/PORT: too generic as prefixes (docker sets
 # HOSTNAME in every container), so those two are exact-match only.
-COMACK_VAR_PREFIXES = (
+SPECIFIC_VAR_PREFIXES = (
     "LLM_", "MINER_", "WHISPER_", "FLUX_", "COMIC_", "SNEAKY_", "SECRET_",
     "POS_", "ARC_", "PROCESS_", "DEFAULT_LINES", "DISPLAY_", "COMACK_",
-    "STT_", "IMAGE_", "STORY_", "DEMO_", "VAD_", "MAX_BUFFERED", "COLOR_",
+    "STT_", "VAD_", "MAX_BUFFERED",
 )
+# Prefixes other software uses too (IMAGE_TAG, COLOR_TERM...): a name under one
+# of these is only "trying to configure Comack" when it is written in Comack's
+# own env file, never when it merely exists in the process environment.
+GENERIC_VAR_PREFIXES = ("IMAGE_", "STORY_", "DEMO_", "COLOR_")
+COMACK_VAR_PREFIXES = SPECIFIC_VAR_PREFIXES + GENERIC_VAR_PREFIXES
 
 
 class Settings(BaseSettings):
@@ -284,37 +290,59 @@ def _env_file_vars() -> dict[str, str]:
     return {key: value for key, value in dotenv_values(ENV_FILE).items() if key}
 
 
-def _candidate_env() -> dict[str, str]:
+def candidate_env() -> dict[str, str]:
     """Everything that could be configuring us: the .env file overlaid by the
     real process environment."""
     return {**_env_file_vars(), **os.environ}
 
 
+_candidate_env = candidate_env  # the name this had before it became public
+
+
+def _unknown_names(env: Mapping[str, str], prefixes: tuple[str, ...]) -> set[str]:
+    """Names in `env` under one of `prefixes` that are not recognized settings."""
+    known = _known_setting_names()
+    return {name for name in env
+            if name not in known and not name.startswith(PLUGIN_VAR_PREFIX)
+            and name.startswith(prefixes)}
+
+
 def find_unknown_env_vars(env: dict[str, str] | None = None) -> list[str]:
     """Env vars that look Comack-related (known prefix pattern or shipped in
     .env.example style) but are not recognized settings — drift like the old
-    COMIC_CYCLE_MINUTES. Pure over `env` (default: process env + .env keys)."""
-    if env is None:
-        env = _candidate_env()
-    known = _known_setting_names()
-    unknown = set()
-    for name in env:
-        if name in known or name.startswith(PLUGIN_VAR_PREFIX):
-            continue
-        if any(name.startswith(prefix) for prefix in COMACK_VAR_PREFIXES):
-            unknown.add(name)
-    return sorted(unknown)
+    COMIC_CYCLE_MINUTES. Pure over `env` when given. By default it scans the
+    .env file against every prefix and the process environment against the
+    Comack-specific ones only (see GENERIC_VAR_PREFIXES)."""
+    if env is not None:
+        return sorted(_unknown_names(env, COMACK_VAR_PREFIXES))
+    return sorted(_unknown_names(_env_file_vars(), COMACK_VAR_PREFIXES)
+                  | _unknown_names(os.environ, SPECIFIC_VAR_PREFIXES))
+
+
+def _warn_on_path_vars_in_env_file() -> None:
+    """COMACK_DATA_DIR / COMACK_ENV_FILE decide where the env file itself is,
+    so writing them in it does nothing: say so once instead of staying silent."""
+    misplaced = sorted(name for name in (set(_env_file_vars()) & PROCESS_ENV_ONLY_VARS)
+                       if not os.environ.get(name, "").strip())  # empty is unset: _path_from_env
+    if misplaced:
+        logger.warning(
+            "%s set in %s is ignored: it is only read from the process environment "
+            "(export it, or set it in the service unit / docker-compose file), "
+            "because it decides where that file and the data directory are.",
+            " and ".join(misplaced), ENV_FILE)
 
 
 def warn_on_unknown_env(env: dict[str, str] | None = None) -> list[str]:
     """Log drift warnings at startup: unknown Comack-looking vars (with a
-    suggestion when one is close), and attempts to override fixed display vars.
+    suggestion when one is close), attempts to override fixed display vars,
+    and path overrides written in the env file, where they have no effect.
     Returns the unknown names (testable; called from main's lifespan)."""
+    unknown = find_unknown_env_vars(env)
     if env is None:
-        env = _candidate_env()
+        _warn_on_path_vars_in_env_file()
+        env = candidate_env()
     for name in sorted(FIXED_VARS & set(env)):
         logger.info("%s is fixed in code (800x480 panel); not env-overridable — ignoring.", name)
-    unknown = find_unknown_env_vars(env)
     for name in unknown:
         suggestion = suggest_alternative(name)
         hint = f" Did you mean {suggestion}?" if suggestion else ""

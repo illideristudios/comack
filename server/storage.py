@@ -4,6 +4,7 @@ SQLite database storage for transcripts, comic strips, story arcs, and system st
 import hmac
 import sqlite3
 import json
+import threading
 import time
 from contextlib import closing, contextmanager
 from typing import List, Dict, Any, Iterator, Optional
@@ -32,10 +33,10 @@ INDICES = (
 )
 
 
-def get_connection(path: Optional[Path] = None) -> sqlite3.Connection:
-    """An open connection to `path` (default: the module-level DB_PATH, read at
-    call time). The caller closes it; Database methods use _connect instead."""
-    conn = sqlite3.connect(path if path is not None else DB_PATH)
+def get_connection(path: Optional[Path] = None, *, check_same_thread: bool = True) -> sqlite3.Connection:
+    """A new open connection to `path` (default: the module-level DB_PATH, read
+    at call time). The caller closes it; Database methods reuse theirs instead."""
+    conn = sqlite3.connect(path if path is not None else DB_PATH, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA synchronous = NORMAL")
@@ -44,10 +45,55 @@ def get_connection(path: Optional[Path] = None) -> sqlite3.Connection:
 
 @contextmanager
 def _connect(path: Optional[Path] = None) -> Iterator[sqlite3.Connection]:
-    """One unit of work: commit on success, roll back on error, always close."""
+    """One unit of work on a connection of its own: commit on success, roll
+    back on error, always close."""
     with closing(get_connection(path)) as conn:
         with conn:
             yield conn
+
+
+class ThreadConnections:
+    """At most one open connection per live thread, reused from call to call.
+
+    Opening a connection costs several times a query (and, under WAL, creates
+    and checkpoints the -wal/-shm files on every open/close), so each thread
+    keeps the one it opened. A thread asking for a different file than it holds
+    gets a new connection and the old one is closed. Connections of threads
+    that have ended are closed the next time any connection is opened.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._held: Dict[int, tuple[Path, sqlite3.Connection]] = {}
+
+    def get(self, path: Path) -> sqlite3.Connection:
+        """The calling thread's connection to `path`, opened if need be."""
+        me = threading.get_ident()
+        with self._lock:
+            held = self._held.get(me)
+            if held is not None and held[0] == path:
+                return held[1]
+            self._close(self._unusable_threads(me))
+            # Only its own thread ever uses it; close() may run on another one.
+            conn = get_connection(path, check_same_thread=False)
+            self._held[me] = (path, conn)
+            return conn
+
+    def close(self) -> None:
+        """Close every connection, whichever thread opened it. A later get()
+        opens a fresh one, so this must not run while another thread is in the
+        middle of a call: it is for shutdown and test teardown."""
+        with self._lock:
+            self._close(list(self._held))
+
+    def _unusable_threads(self, me: int) -> list[int]:
+        """The caller (about to be given another file) and threads that ended."""
+        alive = {thread.ident for thread in threading.enumerate()}
+        return [ident for ident in self._held if ident == me or ident not in alive]
+
+    def _close(self, idents: list[int]) -> None:
+        for ident in idents:
+            self._held.pop(ident)[1].close()
 
 
 def init_db(path: Optional[Path] = None):
@@ -156,10 +202,20 @@ class Database:
         follows the module global DB_PATH on every call, so DB_PATH can be
         re-pointed after construction."""
         self._path = path
+        self._connections = ThreadConnections()
         init_db(path)
 
-    def _connect(self):
-        return _connect(self._path)
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """One unit of work on the calling thread's reused connection: commit
+        on success, roll back on error, leave it open for the next call."""
+        conn = self._connections.get(self._path if self._path is not None else DB_PATH)
+        with conn:
+            yield conn
+
+    def close(self) -> None:
+        """Close the connections this instance holds (it reopens on next use)."""
+        self._connections.close()
 
     # --- Story Arc Methods ---
     def get_active_arc(self, device_id: str) -> Optional[Dict[str, Any]]:

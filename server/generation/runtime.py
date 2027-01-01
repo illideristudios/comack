@@ -3,7 +3,6 @@
 New code takes its stages through its constructor; the singletons that predate that
 (compositor, narrative engines, transcribers) fall back to `stages()` when given none.
 """
-import os
 import threading
 from typing import Mapping
 
@@ -14,11 +13,9 @@ _lock = threading.Lock()
 
 
 def _environment() -> Mapping[str, str]:
-    """Where plugin options come from: the .env file overlaid by the real environment
-    (config's own view of it), or just the environment if config no longer offers that."""
+    """Where plugin options come from: the .env file overlaid by the real environment."""
     from server import config
-    candidate_env = getattr(config, "_candidate_env", None)
-    return candidate_env() if candidate_env else os.environ
+    return config.candidate_env()
 
 
 def stages() -> Stages:
