@@ -4,6 +4,7 @@ Exclusively uses black-forest-labs/FLUX.1-schnell for state-of-the-art
 high-contrast graphic novel panel illustrations.
 """
 import io
+import sys
 import time
 import logging
 from typing import Optional, Tuple
@@ -59,6 +60,16 @@ class PanelArtFailed(RuntimeError):
     """Every attempt at a panel failed; the comic should not be published."""
 
 
+def resolve_image_device(setting: str, cuda_ok: bool, mps_ok: bool) -> str:
+    """Where a non-FLUX pipeline runs. FLUX_DEVICE is honoured when that device exists:
+    'cpu' always, 'mps' if present (else cpu), 'cuda' if present (else mps, else cpu)."""
+    if setting == "cuda" and cuda_ok:
+        return "cuda"
+    if setting != "cpu" and mps_ok:
+        return "mps"
+    return "cpu"
+
+
 def _load_flux_pipeline():
     """Load the image generation pipeline (FLUX or SD-Turbo). Raises on failure."""
     global _pipeline
@@ -97,7 +108,9 @@ def _load_flux_pipeline():
         )
         pipe.enable_model_cpu_offload()
     else:
-        use_cuda = torch.cuda.is_available() and settings.FLUX_DEVICE == "cuda"
+        mps_ok = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        device = resolve_image_device(settings.FLUX_DEVICE, torch.cuda.is_available(), mps_ok)
+        use_cuda = device == "cuda"
         # fp16 only on the GPU; fp16 on CPU is ~10x slower than fp32.
         pipe = AutoPipelineForText2Image.from_pretrained(
             model_id,
@@ -105,12 +118,7 @@ def _load_flux_pipeline():
             variant="fp16" if use_cuda else None,
             token=token
         )
-        if use_cuda:
-            pipe.to("cuda")
-        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            pipe.to("mps")
-        else:
-            pipe.to("cpu")
+        pipe.to(device)
 
     _pipeline = pipe
     logger.info(f"Model '{model_id}' loaded successfully and ready for generation.")
@@ -133,8 +141,12 @@ def _wait_for_vram(min_free_gb: float, timeout_s: float) -> bool:
 
 
 def release_pipeline():
-    """Free the pipeline after a comic (~17 GB of RAM while loaded; comics are minutes apart)."""
+    """Free the pipeline after a comic (~17 GB of RAM while loaded; comics are minutes apart).
+    Costs nothing when there is nothing to free: a render that never loaded the local stack
+    (remote API, reused panels) does not import torch here either."""
     global _pipeline
+    if _pipeline is None and "torch" not in sys.modules:
+        return
     _pipeline = None
     try:
         import torch
