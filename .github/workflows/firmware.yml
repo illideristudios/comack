@@ -53,12 +53,12 @@ jobs:
         run: cp src/secrets.rs.example src/secrets.rs
       # Xtensa Rust 1.100.0.0 sometimes crashes while compiling a dependency
       # ("rustc interrupted by SIGSEGV", in LLVM's XtensaSizeReduce pass). It
-      # is not deterministic and cargo keeps the crates already built, so one
-      # retry is enough; a real compile error fails both attempts.
+      # is not deterministic and cargo keeps the crates already built, so each
+      # build retries once; a real compile error fails both attempts.
       - name: Build for the E1001
         run: cargo build --release --locked || cargo build --release --locked
       - name: Build for the E1002 (Spectra 6) board
-        run: cargo build --release --locked --features e1002
+        run: cargo build --release --locked --features e1002 || cargo build --release --locked --features e1002
       - name: Format check
         run: cargo fmt --check
       - name: Clippy

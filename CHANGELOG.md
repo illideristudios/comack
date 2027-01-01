@@ -97,6 +97,9 @@ All notable changes to Comack are recorded here. The format follows
   reconnects double from 2 s to 60 s, and comic polls from 10 s to 120 s; a
   button press brings the next poll forward. Each audio chunk is sent in
   three writes instead of eight.
+- Firmware: the ESP crate moved to `esp-idf-svc` 0.54.3 (`esp-idf-sys` 0.39.1,
+  `esp-idf-hal` 0.48.1) on ESP-IDF v5.5.5. CI and the setup steps pin Xtensa
+  Rust 1.100.0.0. Builds are verified; the upgrade has not been run on a device.
 - The e-paper dither is about four times faster with identical output, and a
   page is composed panel by panel on tiles instead of full-page images.
 - The database runs in WAL mode with indices and reuses one connection per

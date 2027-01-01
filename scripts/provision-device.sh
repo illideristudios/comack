@@ -46,8 +46,8 @@ Usage: scripts/provision-device.sh [options]
 
   --ssid SSID           Wi-Fi network to compile into the fallback (max 32 chars)
   --password PW         Wi-Fi password (max 64 chars; hidden prompt if omitted)
-  --server HOST[:PORT]  server address (hostname or IPv4; recorded and checked
-                        against the compile-time default localhost:8000)
+  --server HOST[:PORT]  server address (hostname or IPv4), compiled in as the
+                        fallback (default localhost:8000)
   --name NAME           device name (recorded and checked against the
                         compile-time default comack-display)
   --tskey KEY           Tailscale auth key (optional; empty = LAN-only.
@@ -483,7 +483,7 @@ if [ -n "$missing" ]; then
 
 Install the ESP build tools once (see firmware/README.md):
   cargo install espup ldproxy espflash
-  espup install            # Xtensa Rust toolchain
+  espup install --targets esp32s3 --toolchain-version 1.100.0.0   # Xtensa Rust
   . ~/export-esp.sh        # activate it, then re-run this script"
 fi
 

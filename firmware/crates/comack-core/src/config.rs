@@ -12,8 +12,9 @@ pub struct ServerEndpoint<'a> {
 }
 
 /// Default server: `localhost` suits the desktop simulator and tests. The
-/// value is compiled into ESP builds, so set your server's hostname here
-/// (or store a runtime config on the device) before flashing a real one.
+/// value is compiled into ESP builds as the last resort: `SERVER_HOST` in
+/// `secrets.rs` overrides it, and a configuration stored on the device
+/// overrides both.
 pub const SERVER: ServerEndpoint<'static> = ServerEndpoint {
     host: "localhost",
     port: 8000,
