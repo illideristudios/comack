@@ -36,8 +36,8 @@ def test_image_step_has_key_and_model_fields():
     assert "type: 'password'" in src
     # always saved from Finish — not gated on an external-api preset
     finish = src.split("buildFinishUpdates")[1]
-    assert "FLUX_API_KEY: state.FLUX_API_KEY.trim()" in finish
-    assert "FLUX_API_MODEL: state.FLUX_API_MODEL.trim()" in finish
+    assert "FLUX_API_KEY: trimmed(state.FLUX_API_KEY)" in finish
+    assert "FLUX_API_MODEL: trimmed(state.FLUX_API_MODEL)" in finish
     assert "api_key: state.FLUX_API_KEY" in src
 
 
@@ -54,10 +54,13 @@ def test_llm_step_has_api_key_field():
 
 # ── finish merge (behavioral: execute the real module under Node) ────────
 
-PROBE = """import { buildFinishUpdates, scrubPresetValues } from './views/onboarding.js';
+PROBE = """import { buildFinishUpdates, initialState, scrubPresetValues } from './views/onboarding.js';
 const state = JSON.parse(process.argv[2]);
 if (state.__scrub_only) {
   console.log(JSON.stringify(scrubPresetValues(state.presetValues)));
+} else if (state.__fresh_config) {
+  // The state a just-opened wizard holds: nothing typed, no preset clicked.
+  console.log(JSON.stringify(buildFinishUpdates(initialState(state.__fresh_config))));
 } else {
   console.log(JSON.stringify(buildFinishUpdates(state)));
 }
@@ -184,6 +187,23 @@ class TestFinishMerge:
         assert updates["FLUX_API_URL"] == ""
         assert "your-" not in updates.get("FLUX_API_URL", "")
         assert updates["FLUX_DEVICE"] == "cpu"  # non-placeholder preset value still applies
+
+    def test_fresh_wizard_can_finish_without_touching_the_image_step(self, wizard_module):
+        # Regression: initOnboarding's state had no FLUX_API_URL key, so
+        # "Save & apply" threw on undefined.trim() unless the user typed in
+        # the image URL field or clicked a preset.
+        updates = run_finish_merge(wizard_module, __fresh_config={"values": {}})
+        assert updates["FLUX_API_URL"] == ""
+        assert updates["LLM_URL"] == ""
+        assert updates["WHISPER_MODEL_SIZE"] == "base.en"
+        assert updates["ONBOARDED"] is True
+
+    def test_fresh_wizard_prefills_saved_image_url(self, wizard_module):
+        config = {"values": {"FLUX_API_URL": "http://render.local:8000/v1",
+                             "FLUX_API_KEY": "********"}}
+        updates = run_finish_merge(wizard_module, __fresh_config=config)
+        assert updates["FLUX_API_URL"] == "http://render.local:8000/v1"
+        assert "FLUX_API_KEY" not in updates   # masked echo dropped
 
     def test_scrub_preset_values_drops_your_hosts(self, wizard_module):
         proc = subprocess.run(
