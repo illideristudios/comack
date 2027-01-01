@@ -41,18 +41,27 @@ jobs:
           default: true
           buildtargets: esp32s3
           ldproxy: true
+          # Pinned, not "latest": a new Xtensa Rust brings a new clang and GCC,
+          # and that broke the build once already. This is the version both
+          # boards were last built with; firmware/README.md lists the whole
+          # verified set. Move them together.
+          version: "1.100.0.0"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: firmware/esp
       - name: Placeholder secrets
         run: cp src/secrets.rs.example src/secrets.rs
-      - run: cargo build --release
+      # Xtensa Rust 1.100.0.0 sometimes crashes while compiling a dependency
+      # ("rustc interrupted by SIGSEGV", in LLVM's XtensaSizeReduce pass). It
+      # is not deterministic and cargo keeps the crates already built, so one
+      # retry is enough; a real compile error fails both attempts.
+      - name: Build for the E1001
+        run: cargo build --release --locked || cargo build --release --locked
       - name: Build for the E1002 (Spectra 6) board
-        run: cargo build --release --features e1002
-      # First pass: collect findings without turning main red.
-      - name: Format check (advisory)
-        continue-on-error: true
+        run: cargo build --release --locked --features e1002
+      - name: Format check
         run: cargo fmt --check
-      - name: Clippy (advisory)
-        continue-on-error: true
-        run: cargo clippy --release
+      - name: Clippy
+        run: |
+          cargo clippy --release --locked -- -D warnings
+          cargo clippy --release --locked --features e1002 -- -D warnings

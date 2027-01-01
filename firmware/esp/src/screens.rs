@@ -114,7 +114,7 @@ pub fn connecting_wifi<D: FrameDisplay>(
         frame,
         &[
             "Joining Wi-Fi",
-            &format!("{ssid}"),
+            ssid,
             "",
             "2.4 GHz only. Waiting for an IP...",
         ],
@@ -133,7 +133,7 @@ pub fn wifi_stuck<D: FrameDisplay>(
         frame,
         &[
             "Wi-Fi not connecting",
-            &format!("{ssid}"),
+            ssid,
             "",
             "Check SSID, password, and that the",
             "network is 2.4 GHz (not 5 GHz only).",
