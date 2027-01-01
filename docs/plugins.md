@@ -41,8 +41,12 @@ What each one is expected to do:
   scales and center-crops it), or `None` if the generator cannot draw at all, in which
   case the compositor draws its own procedural art. Raise
   `server.render.flux_generator.PanelArtFailed` when every attempt failed and the comic
-  should not be published. `release()` is called once after each comic, including after
-  a failure, to free whatever `generate` loaded; it must be safe to call repeatedly.
+  should not be published. `release()` is called once after each comic that had at least one
+  panel to draw, including after a failure, to free whatever `generate` loaded; it must be
+  safe to call repeatedly. A generator may also
+  define `check_ready() -> None`: it is called before the story LLM is asked for a script,
+  and raising there (a missing URL or key, say) abandons the comic before that call is paid
+  for. Keep it quick and free of side effects.
 
 ## Built-in plugins
 

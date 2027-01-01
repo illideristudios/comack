@@ -201,7 +201,8 @@ split (verified against a running server; exact rules in
 **Requires the token** — everything under `/api` plus the `/ws/events` feed.
 Browsers send `Authorization: Bearer <token>` via fetch; the event-feed
 WebSocket, which cannot set headers, appends `?token=` (accepted only on that
-path, so tokens don't land in access logs for ordinary requests).
+path). The server's own log blanks `token=` and `device_token=` values, but a
+reverse proxy in front of it logs full URLs unless you configure it not to.
 
 **Always open, on purpose**:
 
