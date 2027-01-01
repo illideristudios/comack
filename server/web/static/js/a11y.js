@@ -2,14 +2,12 @@
  * Accessibility helpers shared by every view:
  *   trapFocus()       modal focus management (move in, keep in, Escape, restore)
  *   createAnnouncer() a visually hidden live region for screen-reader messages
- *   associateLabels() ties bare <label>s to the control they sit next to
+ *   ariaPressed(), progressAttrs(), announceChanges()  state a sighted user
+ *                     reads off colour or a bar, said in ARIA
  * Everything takes its document/root as an argument so it runs under
  * `node --test` without a browser.
  */
-import { uid } from './dom.js';
-
 const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
-const NAMEABLE = 'input, select, textarea';
 
 function isReachable(node, container) {
   if (node.disabled || node.type === 'hidden' || node.getAttribute('tabindex') === '-1') return false;
@@ -132,50 +130,40 @@ export function announce(text, options) {
   pageAnnouncer.announce(text, options);
 }
 
-// ── labels ─────────────────────────────────────────────────────────────────
+// ── state semantics ────────────────────────────────────────────────────────
 
-function isNamed(control, claimedIds) {
-  return control.hasAttribute('aria-label') || control.hasAttribute('aria-labelledby')
-    || (control.id && claimedIds.has(control.id)) || !!control.closest('label');
+/** aria-pressed for a toggle or choice button. Both states are spelled out:
+ * el() drops a `false` attribute, and a missing aria-pressed is not "off". */
+export const ariaPressed = (on) => (on ? 'true' : 'false');
+
+const wholePercent = (pct) => String(Math.round(Math.min(100, Math.max(0, Number(pct) || 0))));
+
+/** Attributes that make a bar a named 0-100 progressbar. */
+export function progressAttrs(pct, label) {
+  return {
+    role: 'progressbar',
+    'aria-label': label,
+    'aria-valuemin': '0',
+    'aria-valuemax': '100',
+    'aria-valuenow': wholePercent(pct),
+  };
 }
 
-/** A label belongs to a control in its own row: same parent or grandparent. */
-function isNear(label, control) {
-  const parent = label.parentElement;
-  return [parent, parent?.parentElement].some((scope) => scope?.contains(control));
+/** Move a progressbar; `text` is what a screen reader says for the value. */
+export function setProgress(bar, pct, text) {
+  bar.setAttribute('aria-valuenow', wholePercent(pct));
+  if (text) bar.setAttribute('aria-valuetext', text);
 }
 
 /**
- * Views build a <label> and put its control next to it without `for`, which
- * leaves the control nameless to assistive tech. This pairs each such label
- * with the next control after it (when that control is in the same row and
- * has no name yet). Idempotent. Returns how many pairs it made.
+ * Wraps `say` so a state that is re-reported on every status tick is spoken
+ * only when it changes. The first reading is the page loading, not news.
  */
-export function associateLabels(root) {
-  const nodes = [...root.querySelectorAll(`label, ${NAMEABLE}`)];
-  const claimedIds = new Set(nodes.map((node) => node.getAttribute('for')).filter(Boolean));
-  let pending = null;
-  let paired = 0;
-  for (const node of nodes) {
-    if (node.tagName === 'LABEL') {
-      pending = node.hasAttribute('for') ? null : node;
-      continue;
-    }
-    const label = pending;
-    pending = null;
-    if (!label || node.type === 'hidden' || isNamed(node, claimedIds) || !isNear(label, node)) continue;
-    if (!node.id) node.id = uid('field');
-    label.setAttribute('for', node.id);
-    claimedIds.add(node.id);
-    paired += 1;
-  }
-  return paired;
-}
-
-/** associateLabels now and again whenever `root` re-renders. Returns stop(). */
-export function keepLabelled(root, Observer = globalThis.MutationObserver) {
-  associateLabels(root);
-  const observer = new Observer(() => associateLabels(root));
-  observer.observe(root, { childList: true, subtree: true });
-  return () => observer.disconnect();
+export function announceChanges(say = announce) {
+  let last;
+  return (text) => {
+    const changed = last !== undefined && text !== last;
+    last = text;
+    if (changed) say(text);
+  };
 }

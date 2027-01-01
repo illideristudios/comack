@@ -6,7 +6,7 @@
   <title>Comack — your room’s comic strip</title>
   <!-- no favicon file: an empty one stops the browser asking for /favicon.ico (404) -->
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/css/app.css?v=a11y-1">
+  <link rel="stylesheet" href="/static/css/app.css?v=views-1">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     // The Tailwind theme is built from the tokens in css/app.css, so utility
@@ -100,25 +100,26 @@
   <script type="importmap">
 {
     "imports": {
-      "/static/js/a11y.js": "/static/js/a11y.js?v=a11y-1",
-      "/static/js/api.js": "/static/js/api.js?v=a11y-1",
-      "/static/js/arc-bible.js": "/static/js/arc-bible.js?v=a11y-1",
-      "/static/js/auth.js": "/static/js/auth.js?v=a11y-1",
-      "/static/js/dom.js": "/static/js/dom.js?v=a11y-1",
-      "/static/js/lightbox.js": "/static/js/lightbox.js?v=a11y-1",
-      "/static/js/main.js": "/static/js/main.js?v=a11y-1",
-      "/static/js/notes.js": "/static/js/notes.js?v=a11y-1",
-      "/static/js/poller.js": "/static/js/poller.js?v=a11y-1",
-      "/static/js/reader-model.js": "/static/js/reader-model.js?v=a11y-1",
-      "/static/js/settings-groups.js": "/static/js/settings-groups.js?v=a11y-1",
-      "/static/js/token-prompt.js": "/static/js/token-prompt.js?v=a11y-1",
-      "/static/js/views/archive.js": "/static/js/views/archive.js?v=a11y-1",
-      "/static/js/views/dashboard.js": "/static/js/views/dashboard.js?v=a11y-1",
-      "/static/js/views/devices.js": "/static/js/views/devices.js?v=a11y-1",
-      "/static/js/views/onboarding.js": "/static/js/views/onboarding.js?v=a11y-1",
-      "/static/js/views/reader.js": "/static/js/views/reader.js?v=a11y-1",
-      "/static/js/views/settings.js": "/static/js/views/settings.js?v=a11y-1",
-      "/static/js/ws.js": "/static/js/ws.js?v=a11y-1"
+      "/static/js/a11y.js": "/static/js/a11y.js?v=views-1",
+      "/static/js/api.js": "/static/js/api.js?v=views-1",
+      "/static/js/arc-bible.js": "/static/js/arc-bible.js?v=views-1",
+      "/static/js/auth.js": "/static/js/auth.js?v=views-1",
+      "/static/js/dom.js": "/static/js/dom.js?v=views-1",
+      "/static/js/lightbox.js": "/static/js/lightbox.js?v=views-1",
+      "/static/js/main.js": "/static/js/main.js?v=views-1",
+      "/static/js/notes.js": "/static/js/notes.js?v=views-1",
+      "/static/js/notices.js": "/static/js/notices.js?v=views-1",
+      "/static/js/poller.js": "/static/js/poller.js?v=views-1",
+      "/static/js/reader-model.js": "/static/js/reader-model.js?v=views-1",
+      "/static/js/settings-groups.js": "/static/js/settings-groups.js?v=views-1",
+      "/static/js/token-prompt.js": "/static/js/token-prompt.js?v=views-1",
+      "/static/js/views/archive.js": "/static/js/views/archive.js?v=views-1",
+      "/static/js/views/dashboard.js": "/static/js/views/dashboard.js?v=views-1",
+      "/static/js/views/devices.js": "/static/js/views/devices.js?v=views-1",
+      "/static/js/views/onboarding.js": "/static/js/views/onboarding.js?v=views-1",
+      "/static/js/views/reader.js": "/static/js/views/reader.js?v=views-1",
+      "/static/js/views/settings.js": "/static/js/views/settings.js?v=views-1",
+      "/static/js/ws.js": "/static/js/ws.js?v=views-1"
     }
   }
   </script>
@@ -131,7 +132,11 @@
     <div class="flex items-center gap-3 min-w-0">
       <div aria-hidden="true" class="brand-mark w-9 h-9 rounded-lg font-bold flex items-center justify-center text-lg tracking-tight shrink-0">C</div>
       <div class="min-w-0">
-        <h1 class="text-lg font-bold tracking-tight leading-none">Comack</h1>
+        <div class="flex items-center gap-2">
+          <h1 class="text-lg font-bold tracking-tight leading-none">Comack</h1>
+          <span id="demoBadge" hidden title="DEMO_MODE is on: speech, stories and art come from built-in stand-ins, not your room or your models. Turn it off in Settings."
+                class="text-xs mono font-semibold px-2 py-0.5 rounded-md bg-amber-950 text-amber-300 border border-amber-800">Demo mode</span>
+        </div>
         <p id="identityLine" class="text-xs text-[var(--fog)] mono truncate mt-0.5"></p>
       </div>
     </div>
@@ -156,6 +161,13 @@
 
   <main id="main" tabindex="-1" class="flex-1 flex flex-col">
 
+    <div id="sttFabricatingBanner" hidden role="status"
+         class="mx-4 sm:mx-6 mt-4 max-w-7xl xl:mx-auto xl:w-full px-4 py-3 rounded-xl border border-amber-800 bg-amber-950/60 text-sm text-amber-200">
+      <strong class="font-semibold">Speech is being made up.</strong>
+      The speech-to-text module is producing stand-in phrases, not what the microphone hears, so comics are not about this room.
+      Pick a real speech module under Settings, Generation modules.
+    </div>
+
     <section id="view-dashboard" class="flex-1 p-4 sm:p-6 max-w-7xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-5">
 
       <div class="lg:col-span-8 flex flex-col gap-5">
@@ -176,7 +188,8 @@
               <span>Room quiet so far</span>
               <span><strong id="currentSilence" class="text-[var(--paper)] mono">0.0</strong>s</span>
             </div>
-            <div class="w-full bg-[var(--ink)] rounded-full h-2.5 overflow-hidden border border-[var(--line)]">
+            <div id="silenceProgress" role="progressbar" aria-label="Room quiet so far" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+                 class="w-full bg-[var(--ink)] rounded-full h-2.5 overflow-hidden border border-[var(--line)]">
               <div id="silenceProgressBar" class="bg-emerald-500 h-full rounded-full transition-all duration-300" style="width: 0%"></div>
             </div>
           </div>
@@ -302,7 +315,7 @@
             <div id="arcFilter" class="flex flex-wrap gap-2"></div>
           </div>
         </div>
-        <div id="archiveEmpty" class="hidden text-[var(--fog)] italic text-sm text-center py-10">No issues yet — tap “New comic” or wait for the next hourly cycle.</div>
+        <div id="archiveEmpty" class="hidden text-[var(--fog)] italic text-sm text-center py-10">No issues yet — tap “New comic” or wait for the next scheduled one.</div>
         <div id="archiveGrid" class="grid grid-cols-2 md:grid-cols-4 gap-4"></div>
       </div>
     </section>
@@ -330,6 +343,6 @@
   <div id="token-prompt-root"></div>
   <div id="onboarding-root"></div>
 
-  <script type="module" src="/static/js/main.js?v=a11y-1"></script>
+  <script type="module" src="/static/js/main.js?v=views-1"></script>
 </body>
 </html>

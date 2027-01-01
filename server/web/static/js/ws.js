@@ -4,6 +4,8 @@
  * in ?token= — the only place the server accepts the query form.
  * Reconnects back off (2.5 s doubling to 30 s, jittered) and pause entirely
  * while the tab is hidden, so a forgotten tab does not hammer a down server.
+ * Returning to the tab, or the browser coming back online, starts the delay
+ * over and reconnects at once.
  */
 import { getToken } from './auth.js';
 import { createBackoff } from './poller.js';
@@ -54,9 +56,18 @@ function scheduleReconnect() {
   retryTimer = setTimeout(connect, backoff.next());
 }
 
+/**
+ * The tab is back or the network is: failures from before say nothing about
+ * now, so the next delay starts over and a missing socket is retried at once.
+ */
+function resume() {
+  backoff.reset();
+  if (!document.hidden && !socket) connect();
+}
+
 function onVisibility() {
   if (document.hidden) cancelRetry();
-  else if (!socket && retryTimer === null) connect();
+  else resume();
 }
 
 function eventsUrl() {
@@ -71,6 +82,7 @@ export function connect() {
   if (!watchingVisibility) {
     watchingVisibility = true;
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', resume);
   }
 
   const ws = new WebSocket(eventsUrl());

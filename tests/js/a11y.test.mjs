@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  associateLabels, createAnnouncer, focusableIn, trapFocus, wrapTarget,
+  announceChanges, ariaPressed, createAnnouncer, focusableIn, progressAttrs, setProgress,
+  trapFocus, wrapTarget,
 } from '../../server/web/static/js/a11y.js';
 
 // ── a small stand-in DOM: enough tree, attributes, focus and key events ────
@@ -252,61 +253,41 @@ test('a live region stays audible while a dialog is open', () => {
   release();
 });
 
-// ── associateLabels ────────────────────────────────────────────────────────
+// ── state semantics ────────────────────────────────────────────────────────
 
-test('a label followed by its control gets for/id (flat wizard layout)', () => {
-  const { h } = page();
-  const url = h('input', {});
-  const model = h('input', { id: 'model' });
-  const labels = [h('label', {}), h('label', {})];
-  const root = h('div', {}, labels[0], url, labels[1], model);
-  assert.equal(associateLabels(root), 2);
-  assert.ok(url.id);
-  assert.equal(labels[0].getAttribute('for'), url.id);
-  assert.equal(labels[1].getAttribute('for'), 'model', 'an existing id is reused');
+test('ariaPressed spells both states out (a missing attribute is not "off")', () => {
+  assert.equal(ariaPressed(true), 'true');
+  assert.equal(ariaPressed(false), 'false');
+  assert.equal(ariaPressed(undefined), 'false');
 });
 
-test('a label in a header row finds the control of its field (settings layout)', () => {
-  const { h } = page();
-  const label = h('label', {});
-  const select = h('select', {});
-  const row = h('div', {}, h('div', {}, label, h('span', {})), h('div', {}, select), h('p', {}));
-  associateLabels(h('div', {}, row));
-  assert.equal(label.getAttribute('for'), select.id);
+test('progressAttrs describes a 0-100 progress bar with a whole, clamped value', () => {
+  assert.deepEqual(progressAttrs(41.7, 'Room quiet so far'), {
+    role: 'progressbar', 'aria-label': 'Room quiet so far',
+    'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '42',
+  });
+  assert.equal(progressAttrs(140, 'x')['aria-valuenow'], '100');
+  assert.equal(progressAttrs(-3, 'x')['aria-valuenow'], '0');
+  assert.equal(progressAttrs(NaN, 'x')['aria-valuenow'], '0');
 });
 
-test('labels and controls that are already named are left alone', () => {
+test('setProgress updates the value and its spoken text', () => {
   const { h } = page();
-  const wrapped = h('input', { type: 'checkbox' });
-  const wrapping = h('label', {}, wrapped);
-  const explicit = h('label', { for: 'x' });
-  const x = h('input', { id: 'x' });
-  const ariaNamed = h('input', { 'aria-label': 'Access token' });
-  const stray = h('label', {});
-  const root = h('div', {}, wrapping, explicit, x, stray, ariaNamed);
-  assert.equal(associateLabels(root), 0);
-  assert.equal(wrapping.hasAttribute('for'), false);
-  assert.equal(stray.hasAttribute('for'), false);
-  assert.equal(wrapped.id, '');
+  const bar = h('div', progressAttrs(0, 'Room quiet so far'));
+  setProgress(bar, 50.4, '25 of 50 seconds');
+  assert.equal(bar.getAttribute('aria-valuenow'), '50');
+  assert.equal(bar.getAttribute('aria-valuetext'), '25 of 50 seconds');
+  assert.equal(bar.getAttribute('aria-valuemax'), '100');
 });
 
-test('a caption for a button group does not grab a far-away input', () => {
-  const { h } = page();
-  const caption = h('label', {});
-  const far = h('input', {});
-  const root = h('div', {},
-    h('section', {}, h('div', {}, h('div', {}, caption)), h('button', {})),
-    h('section', {}, far));
-  assert.equal(associateLabels(root), 0);
-  assert.equal(caption.hasAttribute('for'), false);
-});
-
-test('associateLabels is idempotent', () => {
-  const { h } = page();
-  const input = h('input', {});
-  const root = h('div', {}, h('label', {}), input);
-  assert.equal(associateLabels(root), 1);
-  const id = input.id;
-  assert.equal(associateLabels(root), 0);
-  assert.equal(input.id, id);
+test('announceChanges speaks a changed state once and never the first reading', () => {
+  const said = [];
+  const report = announceChanges((text) => said.push(text));
+  report('Quiet');                    // page load: not news
+  report('Quiet');
+  report('Hearing talk');
+  report('Hearing talk');             // every later status tick
+  report('Hearing talk');
+  report('Quiet');
+  assert.deepEqual(said, ['Hearing talk', 'Quiet']);
 });

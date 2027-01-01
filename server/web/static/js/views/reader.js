@@ -8,7 +8,7 @@ import { apiJson, ApiError } from '../api.js';
 import { arcBibleDetails } from '../arc-bible.js';
 import { bindLightbox } from '../lightbox.js';
 import {
-  arcStep, buildIssues, clampIndex, indexOfIssue, keyTarget, parseIssueHash, visibleArcs,
+  arcStep, buildIssues, clampIndex, indexOfIssue, keyTarget, panelSources, parseIssueHash, visibleArcs,
 } from '../reader-model.js';
 import { wireTokenChallenge } from '../token-prompt.js';
 
@@ -33,13 +33,14 @@ function show(k) {
   page.alt = c.title;
   $('viewEink').className = color ? '' : 'on';
   $('viewColor').className = color ? 'on' : '';
-  $('panels').replaceChildren(...Array.from({ length: c.panel_count }, (_, i) => {
-    const src = `${base}/panel${i + 1}.png`;
+  $('viewEink').setAttribute('aria-pressed', String(!color));
+  $('viewColor').setAttribute('aria-pressed', String(color));
+  $('panels').replaceChildren(...panelSources(c).map(({ index, src }) => {
     const img = Object.assign(document.createElement('img'), {
-      src, alt: `Panel ${i + 1}, raw`, loading: 'lazy',
+      src, alt: `Panel ${index}, raw`, loading: 'lazy',
     });
-    img.onerror = () => img.remove();   // procedural panels and older issues have no raw art
-    bindLightbox(img, src, `Panel ${i + 1}`);
+    img.onerror = () => img.remove();   // procedural panels and older issues have no raw art: drop the probe quietly
+    bindLightbox(img, src, `Panel ${index}`);
     return img;
   }));
   bindLightbox($('page'), () => $('page').src, c.title);

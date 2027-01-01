@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, afterEach, test } from 'node:test';
 
 import {
-  createBackoff, createPoller, interpolateSilence, switchOnConnection,
+  createBackoff, createPoller, createVisibleGate, interpolateSilence, switchOnConnection,
 } from '../../server/web/static/js/poller.js';
 
 function fakeDocument({ hidden = false } = {}) {
@@ -203,12 +203,21 @@ class FakeSocket {
 
 let socketCase = 0;
 
+function fakeWindow() {
+  const handlers = new Map();
+  return {
+    location: { protocol: 'http:', host: 'comack.test' },
+    addEventListener: (name, fn) => handlers.set(name, fn),
+    fire: (name) => handlers.get(name)?.(),
+  };
+}
+
 /** A fresh ws.js instance (it keeps module state) wired to fake browser globals. */
 async function eventSocket(t) {
   const doc = fakeDocument();
   const fakes = {
     document: doc,
-    window: { location: { protocol: 'http:', host: 'comack.test' } },
+    window: fakeWindow(),
     localStorage: { getItem: () => null },
     WebSocket: FakeSocket,
   };
@@ -225,7 +234,7 @@ async function eventSocket(t) {
   FakeSocket.opened = [];
   socketCase += 1;
   const ws = await import(`../../server/web/static/js/ws.js?case=${socketCase}`);
-  return { ws, doc, sockets: FakeSocket.opened };
+  return { ws, doc, win: fakes.window, sockets: FakeSocket.opened };
 }
 
 test('a dropped event socket is retried after 2-2.5 s, then 4-5 s', async (t) => {
@@ -311,4 +320,88 @@ test('send() writes JSON to an open event socket and refuses otherwise', async (
   sockets[0].open();
   assert.equal(ws.send({ cmd: 'PING' }), true);
   assert.deepEqual(sockets[0].sent, ['{"cmd":"PING"}']);
+});
+
+/** Three failed attempts: the next retry is 16-20 s away unless something resets it. */
+function failThrice(sockets) {
+  sockets[0].drop();
+  timers.tick(2500);
+  sockets[1].drop();
+  timers.tick(5000);
+  sockets[2].drop();
+  timers.tick(10_000);
+  sockets[3].drop();
+}
+
+test('returning to the tab forgets the failures that piled up before it was hidden', async (t) => {
+  const { ws, doc, sockets } = await eventSocket(t);
+  ws.connect();
+  failThrice(sockets);
+  doc.setHidden(true);
+  doc.setHidden(false);
+  assert.equal(sockets.length, 5);    // one attempt on return
+  sockets[4].drop();
+  timers.tick(2500);                  // without the reset this retry waits 30 s
+  assert.equal(sockets.length, 6);
+});
+
+test("the browser's 'online' event reconnects at once with a fresh delay", async (t) => {
+  const { ws, win, sockets } = await eventSocket(t);
+  ws.connect();
+  failThrice(sockets);
+  win.fire('online');
+  assert.equal(sockets.length, 5);
+  timers.tick(120_000);
+  assert.equal(sockets.length, 5, 'the retry scheduled before is cancelled, not doubled up');
+  sockets[4].drop();
+  timers.tick(2500);
+  assert.equal(sockets.length, 6);
+});
+
+test("'online' opens no second socket beside a live one and none in a hidden tab", async (t) => {
+  const { ws, doc, win, sockets } = await eventSocket(t);
+  ws.connect();
+  sockets[0].open();
+  win.fire('online');
+  assert.equal(sockets.length, 1);
+  doc.setHidden(true);
+  sockets[0].drop();
+  win.fire('online');
+  assert.equal(sockets.length, 1);
+});
+
+// ── createVisibleGate: work that only a visible tab needs ──────────────────
+test('a visible tab runs gated work at once', () => {
+  const gate = createVisibleGate({ doc: fakeDocument() });
+  const fn = counter();
+  gate.run(fn);
+  assert.equal(fn.calls, 1);
+  assert.equal(gate.stale, false);
+});
+
+test('a hidden tab holds gated work as stale and runs it once on return', () => {
+  const doc = fakeDocument({ hidden: true });
+  const gate = createVisibleGate({ doc });
+  const fn = counter();
+  gate.run(fn);
+  assert.equal(fn.calls, 0);
+  assert.equal(gate.stale, true);
+  doc.setHidden(false);
+  assert.equal(fn.calls, 1);
+  assert.equal(gate.stale, false);
+  doc.setHidden(true);
+  doc.setHidden(false);
+  assert.equal(fn.calls, 1, 'nothing is replayed on later returns');
+});
+
+test('only the newest of several pieces of work held while hidden runs', () => {
+  const doc = fakeDocument({ hidden: true });
+  const gate = createVisibleGate({ doc });
+  const first = counter();
+  const second = counter();
+  gate.run(first);
+  gate.run(second);
+  doc.setHidden(false);
+  assert.equal(first.calls, 0);
+  assert.equal(second.calls, 1);
 });

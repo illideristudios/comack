@@ -116,6 +116,22 @@
   }
 }
 
+/* A wizard step heading takes focus from script when the step changes, so it
+   is announced; it is not a control and gets no ring. */
+[data-step-heading]:focus {
+  outline: none;
+}
+
+/* A checkbox keeps its drawn size; the label wrapped around it is the
+   44px target, on every screen. */
+.check-target {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  cursor: pointer;
+}
+
 /* Muted text that view code places on paper: --fog fails contrast there. */
 [class~="bg-[var(--paper)]"] [class~="text-[var(--fog)]"] {
   color: var(--on-paper-muted);

@@ -252,3 +252,78 @@ def test_nav_buttons_are_not_a_half_built_tablist():
     views = [e for e in page.all("button") if "data-view" in e["attrs"]]
     assert views and all("aria-selected" not in e["attrs"] for e in views)
     assert [e["attrs"].get("aria-current") for e in views].count("page") == 1
+
+
+# ── state semantics and runtime banners in the static markup ───────────────
+
+def by_id(name: str = "index.html") -> dict:
+    return {e["attrs"].get("id"): e for e in load(name).elements}
+
+
+def test_the_silence_bar_is_a_named_progressbar():
+    bar = by_id()["silenceProgress"]["attrs"]
+    assert bar.get("role") == "progressbar"
+    assert (bar.get("aria-valuemin"), bar.get("aria-valuemax")) == ("0", "100")
+    assert bar.get("aria-valuenow") == "0"
+    assert bar.get("aria-label") or bar.get("aria-labelledby")
+
+
+def test_the_listening_indicator_is_not_itself_a_live_region():
+    """It is rewritten on every status update; the change is announced once
+    through a11y.announceChanges instead."""
+    vad = by_id()["vadIndicator"]["attrs"]
+    assert "aria-live" not in vad and vad.get("role") != "status"
+
+
+def test_demo_badge_and_fabricated_speech_banner_start_hidden():
+    nodes = by_id()
+    assert "hidden" in nodes["demoBadge"]["attrs"]
+    assert "Demo mode" in nodes["demoBadge"]["text"]
+    banner = nodes["sttFabricatingBanner"]
+    assert "hidden" in banner["attrs"]
+    assert banner["attrs"].get("role") == "status"
+    assert banner["text"].strip(), "the warning needs words, not just colour"
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_pages_carry_no_stale_cadence_copy(name):
+    text = (STATIC / name).read_text(encoding="utf-8")
+    assert "hourly" not in text and "30-minute" not in text
+
+
+def js(path: str) -> str:
+    return (STATIC / "js" / path).read_text(encoding="utf-8")
+
+
+def test_views_carry_no_stale_cadence_copy():
+    for path in (STATIC / "js").rglob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        assert "hourly" not in text and "30-minute" not in text, path.name
+
+
+def test_labels_are_written_at_the_source_not_patched_at_runtime():
+    assert "keepLabelled" not in js("main.js") and "associateLabels" not in js("main.js")
+    for view in ("views/settings.js", "views/onboarding.js"):
+        source = js(view)
+        assert "labelFor(" in source, f"{view}: tie each label to its control with labelFor"
+        assert "aria-describedby" in source, f"{view}: tie help text to its control"
+        bare = [m for m in re.findall(r"el\('label',\s*\{([^}]*)\}", source) if "for:" not in m]
+        assert len(bare) <= 1, f"{view}: only a label that wraps its control may omit for="
+
+
+def test_choice_buttons_say_which_one_is_chosen():
+    for view in ("views/onboarding.js", "views/archive.js"):
+        assert "'aria-pressed': ariaPressed(" in js(view), view
+
+
+def test_the_wizard_shell_is_not_a_fixed_height_on_phones():
+    classes = re.findall(r"[\w:\[\].-]*h-\[40rem\]", js("views/onboarding.js"))
+    assert classes and all(c.startswith("sm:") for c in classes), classes
+    assert "100dvh" in js("views/onboarding.js")
+
+
+def test_settings_checkboxes_get_a_full_size_target():
+    sheet = css()
+    rule = re.search(r"\.check-target\s*\{([^}]*)\}", sheet)
+    assert rule and "min-width: var(--touch)" in rule.group(1) and "min-height: var(--touch)" in rule.group(1)
+    assert "check-target" in js("views/settings.js")

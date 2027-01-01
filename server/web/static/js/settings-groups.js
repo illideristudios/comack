@@ -17,6 +17,13 @@ export const GROUPS = [
     fields: ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY', 'MINER_LLM_URL', 'MINER_LLM_MODEL'],
     test: 'llm',
   },
+  {
+    id: 'modules',
+    title: 'Generation modules',
+    icon: '\u{1F9E9}',
+    blurb: 'Which module does each step of making a comic. "auto" picks the built-in for your setup; plugins installed on the server appear here too. Saving applies at once.',
+    fields: ['DEMO_MODE', 'STT_BACKEND', 'MINER_BACKEND', 'STORY_BACKEND', 'IMAGE_BACKEND'],
+  },
   { id: 'hf', title: 'Hugging Face', icon: '\u{1F917}', fields: ['HF_TOKEN'] },
   { id: 'whisper', title: 'Speech-to-text (Whisper)', icon: '\u{1F399}', fields: [
     'WHISPER_MODEL_SIZE', 'WHISPER_DEVICE', 'WHISPER_MIN_AVG_LOGPROB', 'WHISPER_MAX_COMPRESSION', 'WHISPER_MAX_NO_SPEECH'], test: 'whisper' },
@@ -56,4 +63,46 @@ export function groupFields(groups, fields) {
   const resolved = groups.map((group) => ({ ...group, fields: group.fields.filter((name) => fields[name]) }));
   const unclaimed = Object.keys(fields).filter((name) => !claimed.has(name));
   return unclaimed.length ? [...resolved, { ...ADVANCED, fields: unclaimed }] : resolved;
+}
+
+// ── Generation modules: GET /api/plugins, ready to render ──────────────────
+const STAGE_TITLES = { stt: 'Speech-to-text', miner: 'Note mining', story: 'Story writing', image: 'Panel art' };
+const AUTO = 'auto';
+
+/** Where a plugin comes from: "built-in (comack 1.4.0)" or "third-party plugin (dist 0.1.0)". */
+export function pluginOrigin(plugin) {
+  if (!plugin) return 'not installed';
+  const kind = plugin.source === 'builtin' ? 'built-in' : 'third-party plugin';
+  const release = [plugin.dist, plugin.version].filter(Boolean).join(' ');
+  return release ? `${kind} (${release})` : kind;
+}
+
+function describeStage(stage, info, demoMode) {
+  const available = info.available ?? [];
+  const running = available.find((plugin) => plugin.name === info.resolved);
+  const origin = pluginOrigin(running);
+  const viaAuto = info.selected === AUTO && info.resolved !== AUTO
+    ? `, picked by auto${demoMode ? ' because Demo mode is on' : ''}` : '';
+  return {
+    stage,
+    title: STAGE_TITLES[stage] ?? stage,
+    selected: info.selected,
+    resolved: info.resolved,
+    origin,
+    thirdParty: running?.source === 'entry_point',
+    summary: `Running ${info.resolved} \u2014 ${origin}${viaAuto}`,
+    // "auto" stays a bare choice: it is the selector deferring, whatever it picks.
+    optionLabels: Object.fromEntries(available.filter((plugin) => plugin.name !== AUTO)
+      .map((plugin) => [plugin.name, `${plugin.name} \u2014 ${pluginOrigin(plugin)}`])),
+  };
+}
+
+/**
+ * The /api/plugins answer keyed by selector setting (STT_BACKEND, …): the
+ * stage, the selected and the running plugin, where that plugin comes from,
+ * and a label for every installed choice. {} when there is no answer.
+ */
+export function describeStages(plugins) {
+  return Object.fromEntries(Object.entries(plugins?.stages ?? {}).map(
+    ([stage, info]) => [info.setting, describeStage(stage, info, Boolean(plugins.demo_mode))]));
 }
