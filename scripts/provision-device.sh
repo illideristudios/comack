@@ -132,7 +132,7 @@ resolve_board() {
     die "board auto-detect script missing or not executable: $DETECT_SCRIPT"
   fi
   echo "Auto-detecting reTerminal board (E1001 vs E1002)…"
-  if ! board="$("$DETECT_SCRIPT" "${detect_args[@]}")"; then
+  if ! board="$("$DETECT_SCRIPT" ${detect_args[@]+"${detect_args[@]}"})"; then
     if [ "$INTERACTIVE" -eq 1 ]; then
       local reply
       reply="$(prompt_visible "Board model (e1001 or e1002)" "")"

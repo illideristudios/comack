@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
     network_mode: "host"
     volumes:
+      # Database, comics, and (under data/cache/) the downloaded models and
+      # NLTK corpus, so none of them is lost when the container is recreated.
       - ./data:/app/data
       # Settings: the server reads the repo-root .env (mounted at /app/.env)
       # and writes dashboard/PATCH edits back to it, so they survive container

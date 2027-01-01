@@ -99,7 +99,7 @@ to set here.
   as before.
 
 Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
-`DEVICE_TOKEN` in `crates/comack-core/src/config.rs`) or CLI flags
+`DEVICE_TOKEN` in `firmware/esp/src/secrets.rs`) or CLI flags
 (simulator: `--device-id` / `--device-token`; absent = legacy behavior).
 
 ## LLM (OpenAI-compatible)
@@ -123,7 +123,7 @@ Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
 | Setting | Type | Default | Bounds | Restart | Meaning |
 |---|---|---|---|---|---|
 | `WHISPER_MODEL_SIZE` | str | `base.en` | — | restart | Model size/name passed to faster-whisper (e.g. `tiny.en`, `base.en`, `small.en`). Sizes and download footprints: [troubleshooting](troubleshooting.md#whisper-model-downloads). |
-| `WHISPER_DEVICE` | str enum | `auto` | `cuda` / `cpu` / `auto` | restart | Device for Whisper. |
+| `WHISPER_DEVICE` | str enum | `auto` | `cuda` / `cpu` / `auto` | restart | Device for Whisper. `auto` lets faster-whisper choose, which is the GPU when one is usable; set `cpu` to keep VRAM for local rendering and a local LLM (`presets/local-gpu.env` does). |
 | `WHISPER_MIN_AVG_LOGPROB` | float | `-1.0` | ≤ 0 | hot | Skip transcribed segments with avg logprob below this (hallucination filter). |
 | `WHISPER_MAX_COMPRESSION` | float | `2.4` | ≥ 0 | hot | Skip segments whose compression ratio exceeds this (too repetitive). |
 | `WHISPER_MAX_NO_SPEECH` | float | `0.6` | 0–1 | hot | Skip segments that are probably not speech (above this) AND low-confidence. |
@@ -188,8 +188,8 @@ slimming it for remote-only installs is future work.
 
 | Setting | Type | Default | Bounds | Restart | Meaning |
 |---|---|---|---|---|---|
-| `DEMO_MODE` | bool | `false` | — | restart† | Run the whole pipeline on canned, offline stand-ins (no LLM, GPU or network): every stage selector left on `auto` resolves to its demo plugin. |
-| `STT_BACKEND` | str | `auto` | — | restart† | Speech-to-text plugin. `auto` = Whisper when it loads (the demo plugin with `DEMO_MODE=true`). |
+| `DEMO_MODE` | bool | `false` | — | restart† | Run the whole pipeline on canned, offline stand-ins (no LLM, GPU or network): every stage selector left on `auto` resolves to its demo plugin. `./scripts/demo.sh` starts the server this way with its own settings file and data directory. |
+| `STT_BACKEND` | str | `auto` | — | restart† | Speech-to-text plugin. `auto` = Whisper when it loads, canned stand-in phrases when it does not (the demo plugin with `DEMO_MODE=true`). `whisper` = Whisper or nothing — the setting for a real deployment, and what the shipped presets use. |
 | `MINER_BACKEND` | str | `auto` | — | restart† | Room-note miner plugin. `auto` = the LLM miner (the demo plugin with `DEMO_MODE=true`). |
 | `STORY_BACKEND` | str | `auto` | — | restart† | Story writer plugin. `auto` = the LLM writer (the canned writer with `DEMO_MODE=true`). |
 | `IMAGE_BACKEND` | str | `auto` | — | restart† | Panel image generator plugin. `auto` = the `FLUX_*` path: remote API when `FLUX_API_URL` is set, else local diffusers (the stub artist with `DEMO_MODE=true`). |
@@ -257,8 +257,10 @@ generated from the same settings model, so it cannot drift from this table.
 
 ## Verification notes
 
-Field-by-field, this page was checked against `server/config.py` at commit
-`82360c6` (names, types, defaults, bounds, descriptions) and against
+Field-by-field, this page was checked against `server/config.py` (names,
+types, defaults, bounds, descriptions;
+`tests/test_config_plugin_fields.py` fails when a settings field is missing
+from this page or from `.env.example`) and against
 `server/config_api.py` (the restart-required set: `HOST`, `PORT`,
 `WHISPER_MODEL_SIZE`, `WHISPER_DEVICE`, `HF_TOKEN`; the FLUX next-render
 behavior; masking). The paired-bound validators, masking, unknown-var

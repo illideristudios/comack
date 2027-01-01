@@ -11,8 +11,16 @@ Shipped across recent rounds (visible in the git log and the links from
 - **Licensing & hygiene** — MIT `LICENSE` (relicensed from Apache-2.0 in
   v0.1.1) with a third-party `NOTICE` covering the vendored firmware
   components.
-- **Python CI** — a workflow running Ruff and the pytest suite (light core)
-  on push/PR, with the README badge; plus a tip-tree hygiene guard.
+- **Python CI** — a workflow running Ruff, the pytest suite (light core), the
+  JavaScript tests and shell-script checks on push/PR, with the README badge;
+  plus a tip-tree hygiene guard.
+- **One-command demo and pluggable stages** — `./scripts/demo.sh` shows a
+  comic with no LLM or GPU; speech-to-text, note mining, story writing and
+  image generation are plugins selected by name
+  ([docs/plugins.md](docs/plugins.md)).
+- **Settings-driven launchers** — `python -m server` binds `HOST` / `PORT`
+  from `.env`; the systemd unit, Docker image and scripts all start through
+  it.
 - **Multi-device support** — one server, several displays, each with its own
   comic feed, audio stream, and hashed device token.
 - **Validated configuration** — pydantic-settings with bounds and paired
@@ -27,7 +35,7 @@ Shipped across recent rounds (visible in the git log and the links from
   event feed, with device-critical paths kept open.
 - **Documentation** — [docs/](docs/) (installation, configuration reference,
   self-hosting, troubleshooting) with real UI screenshots and explicit
-  executed-vs-inspected verification notes.
+  executed-vs-inspected verification notes; a [CHANGELOG](CHANGELOG.md).
 
 ## Device & display
 
@@ -50,9 +58,13 @@ Shipped across recent rounds (visible in the git log and the links from
 
 ## Security
 
-- **Auth beyond the token.** `WEB_TOKEN` covers `/api` and the event feed.
-  Next layers: a reverse-proxy/Tailscale walkthrough for exposure beyond one
-  host, rate limiting, and per-device tokens.
+- **Auth beyond the token.** `WEB_TOKEN` covers `/api` and the event feed,
+  and each device can carry its own hashed token. Next layers: a
+  reverse-proxy/Tailscale walkthrough for exposure beyond one host, and rate
+  limiting.
+- **Optional attribution headers.** Requests to OpenRouter carry
+  `HTTP-Referer` and `X-OpenRouter-Title` headers naming this project; a
+  setting to turn them off does not exist yet.
 
 ## Text & language
 
@@ -62,11 +74,16 @@ Shipped across recent rounds (visible in the git log and the links from
 
 ## Project plumbing
 
-- **License metadata reconciliation** — resolved: the repository root was
-  relicensed to MIT in v0.1.1, now matching the firmware crates'
-  `license = "MIT"` declaration.
-- **Compose settings ergonomics.** `docker-compose.yml` hardcodes its
-  `environment:` block with no `${VAR}` interpolation, so a repo `.env` cannot
-  drive container settings without editing the compose file (documented in
-  [docs/self-hosting.md](docs/self-hosting.md)); interpolation would close
-  that gap. (Found during the docs pass.)
+- **A Docker image that has been built in CI.** The image and compose file
+  are checked statically only; nothing builds or smoke-tests the container
+  yet. A light image (core dependencies, external APIs), a non-root user, a
+  healthcheck and a port mapping that works on Docker Desktop belong to the
+  same piece of work.
+- **Reproducible installs.** `requirements.txt` and `pyproject.toml` hold
+  minimum versions, not pins; a lockfile would make Docker and CI installs
+  repeatable.
+- **Pre-fetched scrambler data.** The NLTK tagger and corpus download on
+  first use; fetching them at install time would let the server start on a
+  host that is already offline.
+- **Code of conduct.** Not written yet; it needs a real contact to be worth
+  having.

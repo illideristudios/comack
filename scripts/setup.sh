@@ -4,10 +4,12 @@
 # Each step skips itself when already done, so re-running is always safe:
 #   1. checks for Python 3.11+
 #   2. creates .venv
-#   3. installs the light core (--ai adds the local-inference extra)
+#   3. installs the light core (--ai adds the local-inference extra, --dev the
+#      test and lint tools)
 #   4. seeds .env from .env.example — never overwrites an existing .env
 #   5. renders comack.service with the real user and paths into
-#      comack.service.rendered (installing it when systemd is present)
+#      comack.service.rendered (installing it when systemd is present, unless
+#      --no-systemd)
 #   6. with --with-tailscale: installs tailscaled (official installer) and
 #      joins the tailnet — key from TS_AUTH_KEY, a prompt, or the
 #      interactive login URL
@@ -27,12 +29,16 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/setup.sh [--ai] [--with-tailscale]
+Usage: scripts/setup.sh [--ai] [--dev] [--no-systemd] [--with-tailscale]
 
 Idempotent server setup for Comack (venv + optional systemd unit).
 
   --ai               also install the local-inference extra (local Whisper and
                      FLUX rendering; several GB of wheels)
+  --dev              also install the dev extra (pytest, coverage, ruff) for
+                     working on Comack itself
+  --no-systemd       render comack.service.rendered but never install it:
+                     no sudo, no change outside this checkout
   --with-tailscale   install tailscaled (official installer) and join the
                      tailnet. Auth key: TS_AUTH_KEY env var, a prompt, or
                      the interactive login URL.
@@ -43,10 +49,14 @@ EOF
 }
 
 SETUP_AI=0
+SETUP_DEV=0
+SETUP_SYSTEMD=1
 SETUP_TAILSCALE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --ai) SETUP_AI=1 ;;
+        --dev) SETUP_DEV=1 ;;
+        --no-systemd) SETUP_SYSTEMD=0 ;;
         --with-tailscale) SETUP_TAILSCALE=1 ;;
         -h | --help) usage; exit 0 ;;
         *)
@@ -122,6 +132,15 @@ if [ "$SETUP_AI" -eq 1 ]; then
         "$VENV_PY" -m pip install -e '.[local-inference]'
     fi
 fi
+if [ "$SETUP_DEV" -eq 1 ]; then
+    # pytest-timeout is distinctive to the dev extra.
+    if "$VENV_PY" -m pip show pytest-timeout >/dev/null 2>&1; then
+        echo "== dev extra already installed — skipping"
+    else
+        echo "== Installing the dev extra (pytest, coverage, ruff)"
+        "$VENV_PY" -m pip install -e '.[dev]'
+    fi
+fi
 
 # ── 4. Settings ──────────────────────────────────────────────────────────────
 if [ -f ".env" ]; then
@@ -132,25 +151,17 @@ else
 fi
 
 # ── 5. systemd unit ──────────────────────────────────────────────────────────
-# Renders comack.service with the real user and paths. Hot-configurable
-# settings (LLM_*, FLUX_MODEL_ID, SNEAKY_*, …) stay in .env / the dashboard —
-# a unit Environment= would outrank both and make Settings / onboarding lie.
-# Leftover pins from older units are commented out. HF_HUB_OFFLINE stays
-# (operational flag, not a Settings field).
+# Renders comack.service with the real user and paths. The unit starts
+# `python -m server`, which binds the HOST / PORT settings, and every other
+# setting stays in .env / the dashboard: a unit Environment= would outrank
+# both and make Settings / onboarding lie.
 RUN_USER="$(id -un)"
 RENDERED="comack.service.rendered"
 sed -E \
     -e "s|^# Run as a dedicated.*|# Rendered by scripts/setup.sh from comack.service: real user and paths.\\n# Edit comack.service and re-run setup.sh to change them.|" \
     -e "s|^User=.*|User=${RUN_USER}|" \
     -e "s|^WorkingDirectory=.*|WorkingDirectory=${ROOT}|" \
-    -e "s|^ExecStart=.*|ExecStart=${ROOT}/.venv/bin/uvicorn server.main:app --host 0.0.0.0 --port 8000|" \
-    -e "s|^Environment=LLM_URL=.*|# LLM_URL belongs in .env (dashboard Settings), not the unit.|" \
-    -e "s|^Environment=LLM_API_KEY=.*|# LLM_API_KEY belongs in .env (dashboard Settings), not the unit.|" \
-    -e "s|^Environment=LLM_MODEL=.*|# LLM_MODEL belongs in .env (dashboard Settings), not the unit.|" \
-    -e "s|^Environment=FLUX_MODEL_ID=.*|# FLUX_MODEL_ID belongs in .env (dashboard Settings), not the unit.|" \
-    -e "s|^Environment=FLUX_API_KEY=.*|# FLUX_API_KEY belongs in .env (dashboard Settings), not the unit.|" \
-    -e "s|^Environment=FLUX_API_URL=.*|# FLUX_API_URL belongs in .env (dashboard Settings), not the unit.|" \
-    -e "s|^Environment=SNEAKY_SILENCE_SECONDS=.*|# SNEAKY_SILENCE_SECONDS belongs in .env (dashboard Settings), not the unit.|" \
+    -e "s|^ExecStart=.*|ExecStart=${ROOT}/.venv/bin/python -m server|" \
     comack.service > "$RENDERED"
 
 if grep -Eq 'your-user' "$RENDERED"; then
@@ -161,7 +172,10 @@ fi
 echo "== Rendered systemd unit: $ROOT/$RENDERED (user: ${RUN_USER}, workdir: $ROOT)"
 
 UNIT_DST="/etc/systemd/system/comack.service"
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+if [ "$SETUP_SYSTEMD" -eq 0 ]; then
+    echo "== --no-systemd: unit rendered, not installed. To install it later:"
+    echo "     sudo cp $ROOT/$RENDERED $UNIT_DST && sudo systemctl daemon-reload"
+elif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     if [ -f "$UNIT_DST" ] && cmp -s "$RENDERED" "$UNIT_DST"; then
         echo "== systemd unit already installed and current — skipping"
     elif as_root install -m 644 "$RENDERED" "$UNIT_DST" && as_root systemctl daemon-reload; then
@@ -234,5 +248,6 @@ echo "Next steps:"
 echo "  1. Start the server:  sudo systemctl enable --now comack   (systemd)"
 echo "                        — or —  ./run_server.sh   (venv, foreground)"
 echo "                        — or —  docker compose up -d --build"
+echo "                        — or —  ./scripts/demo.sh   (offline demo, no setup needed)"
 echo "  2. Open the dashboard: http://localhost:${DASH_PORT}/"
 echo "  3. Run the onboarding wizard (Story LLM, Whisper, image backend, consent)."

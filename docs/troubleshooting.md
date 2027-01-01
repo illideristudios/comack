@@ -1,17 +1,19 @@
 # Troubleshooting
 
-Symptoms first, causes after. Everything here reflects the current behavior
-of the code at commit `82360c6`; the probe-failure messages are quoted from a
-running server (they are exact strings — you can search this page for what
+Symptoms first, causes after. The probe-failure messages are quoted from the
+server's code (they are exact strings — you can search this page for what
 your screen shows).
 
 ## Server won't start
 
 **`OSError: [Errno 98] Address already in use` (or "port is already
 allocated")** — something else has `PORT`. Find it (`ss -tlnp | grep 8000`),
-stop it, or change the port: `PORT=8001` in `.env` (the Compose container
-mounts that same file; a systemd unit pin would outrank it) and restart —
-`PORT` is a restart-required setting, not hot-adjustable.
+stop it, or change the port: `PORT=8001` in `.env` and restart — `PORT` is a
+restart-required setting, not hot-adjustable. Every launcher (`python -m
+server`, `run_server.sh`, the systemd unit, the Docker image) binds the `HOST`
+and `PORT` settings, so `.env` is the one place to change them; a real
+environment variable of the same name would outrank it. For the demo, pass
+`./scripts/demo.sh --port 8001`.
 The same applies to whatever reverse proxy sits in front.
 
 **`Comack configuration is invalid: <VAR> = <value>: …` at startup** — the
@@ -34,7 +36,10 @@ the log suggests the closest real name when there is one. Current names:
 
 ## The dashboard is up but no comics appear
 
-The honest chain to check, in order:
+To see the pipeline work before configuring anything, run
+`./scripts/demo.sh` ([installation](installation.md#0-the-one-command-demo)):
+it needs no LLM and no render backend. For a real install, the honest chain
+to check, in order:
 
 1. **No LLM configured.** Startup says
    `LLM_URL is not set; skipping the LLM call`, and the first-comic cycle
@@ -50,16 +55,18 @@ The honest chain to check, in order:
      either install the heavy stack or point `FLUX_API_URL` elsewhere.
    - `torch/diffusers installed, but the cuda device is not available.` —
      the wheel exists but no usable CUDA: check the driver, or set
-     `FLUX_DEVICE=cpu`/`auto`.
+     `FLUX_DEVICE=cpu` (`mps` on Apple silicon). The valid values are `cuda`,
+     `mps` and `cpu`; there is no `auto` for this setting.
 4. **Waiting on cadence.** With mining healthy, a comic needs
    `DEFAULT_LINES_WANTED` scrambled lines, and never more often than
    `COMIC_MIN_MINUTES`. `/api/status` shows `lines_collected` vs
-   `lines_wanted` — "Generate Comic Now" bypasses the wait.
+   `lines_wanted` — "New comic" on the dashboard bypasses the wait.
 
 ## Whisper model downloads
 
 The transcription model is fetched from Hugging Face on first use (once
-`faster-whisper` is installed) into `~/.cache/huggingface/hub`. Approximate
+`faster-whisper` is installed) into `~/.cache/huggingface/hub` — in the
+Docker image, `data/cache/huggingface` on the mounted volume. Approximate
 CT2 download sizes — a one-time fetch per size:
 
 | `WHISPER_MODEL_SIZE` | Approx. download |
@@ -76,9 +83,17 @@ triggering a download.)
 
 Slow or failing pulls: the download happens at model load inside the server
 process; a flaky connection shows as a long startup or a fallback warning.
-Once cached, set `HF_HUB_OFFLINE=1` (unit or environment) to skip the
-per-load revision check — unset it when you change `WHISPER_MODEL_SIZE` or
-the new model can't be fetched.
+Once cached, you may set `HF_HUB_OFFLINE=1` (a real environment variable:
+the unit, compose, or your shell) to skip the per-load revision check — unset
+it when you change `WHISPER_MODEL_SIZE` or the new model can't be fetched.
+Nothing ships with it set: a fresh install has to be able to download.
+
+**The scrambler's word lists.** The privacy scrambler downloads NLTK's
+part-of-speech tagger and Brown corpus the first time it scrambles text (into
+`~/nltk_data`, or `data/cache/nltk_data` in the Docker image). On a host with
+no route to the NLTK servers the server logs which resource is missing; fetch
+them once with `python -m nltk.downloader averaged_perceptron_tagger_eng
+brown`, or point `NLTK_DATA` at a folder that has them.
 
 ## VRAM / OOM (local rendering)
 
@@ -112,7 +127,7 @@ light install):
 | `Reachable; model '<name>' is available.` / `Model not in the endpoint's list…` (note, not failure) | Model-name check against the endpoint's model list | llama.cpp-style servers ignore the name; verify it yourself |
 | `torch/diffusers not installed — install the local-inference extra, or set FLUX_API_URL…` | Light install, local render | Install `[local-inference]` or set `FLUX_API_URL` |
 | `torch/diffusers installed, but the <device> device is not available.` | Heavy stack present, device missing | Driver; or `FLUX_DEVICE=cpu` |
-| `faster-whisper not installed — transcription falls back to the offline mock. Install the local-inference extra for real transcription.` | Light install | Audio still streams; transcription is a mock until the extra is installed |
+| `faster-whisper not installed — transcription falls back to the offline mock. Install the local-inference extra for real transcription.` | Light install | Audio still streams; with `STT_BACKEND=auto` the "transcript" is canned stand-in phrases until the extra is installed. Set `STT_BACKEND=whisper` to get nothing instead of invented speech |
 | `faster-whisper installed; '<size>' is cached locally…` / `…will download from Hugging Face on first use.` | Install state and cache check | — |
 
 ## Device not appearing

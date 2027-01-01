@@ -1,14 +1,14 @@
 # Installation
 
-Get the Comack server running — with or without the e-paper device. Everything
-on this page was verified by executing it on a clean checkout (Python 3.13,
-Linux x86-64); where your platform may differ, the text says so. See the
-[verification notes](#verification-notes) at the bottom for exactly what ran.
+Get the Comack server running — with or without the e-paper device. See the
+[verification notes](#verification-notes) at the bottom for what was executed
+and what was not.
 
-**Three paths, in increasing commitment:**
+**Four paths, in increasing commitment:**
 
 | Path | Needs | Gets you |
 |---|---|---|
+| [One-command demo](#0-the-one-command-demo) | Python 3.11+ | A comic in the browser with no LLM, GPU or configuration: every pipeline stage runs on a built-in stand-in |
 | [Light server + dashboard](#1-install-the-server) | Python 3.11+ | The full web experience: onboarding wizard, settings, archive, reader — honestly reporting that transcription/rendering backends are not installed yet |
 | [Desktop simulator](#the-desktop-simulator) | The light server | A window that streams synthetic room audio and displays whatever the e-paper would show |
 | [The real device](#the-real-device) | reTerminal E1001 + toolchain | The actual wall appliance |
@@ -18,10 +18,39 @@ the no-hardware paths. The dashboard works, and its connection probes will
 tell you plainly what is missing — that is the intended first-run experience,
 not a defect.
 
+## 0. The one-command demo
+
+```sh
+git clone https://github.com/locriani/comack && cd comack && ./scripts/demo.sh
+# Dashboard: http://127.0.0.1:8000/     (--port N picks another port)
+```
+
+[`scripts/demo.sh`](../scripts/demo.sh) creates `.venv` and installs the
+light core if they are missing, then starts the server with `DEMO_MODE=true`.
+In demo mode every pipeline stage left on `auto` resolves to an offline
+stand-in: a canned room transcript (scrambled like real speech), a canned
+story writer, and panel art drawn without a model. The stand-ins are ordinary
+plugins — [plugins.md](plugins.md) lists them and shows how to write your own.
+
+What the script does and does not touch:
+
+- Demo settings are written once to `data/demo/demo.env`, and the demo's
+  database and comics live next to it in `data/demo/`. The script points the
+  server there with `COMACK_ENV_FILE` and `COMACK_DATA_DIR`, so the checkout's
+  real `.env` and `data/` are never read or written. Delete `data/demo/` to
+  start over.
+- It binds `127.0.0.1` only (the demo has no access token) and skips the
+  onboarding wizard (`ONBOARDED=true`): there is nothing to configure.
+- The first run needs the network once: `pip` installs the light core, and
+  the privacy scrambler downloads its NLTK tagger and word corpus the first
+  time it scrambles text. Nothing else leaves the machine.
+
+The rest of this page is for a real install.
+
 ## 1. Install the server
 
-Prerequisites: **Python 3.11+** and **git**. (Verified on Python 3.13; the
-project declares `>=3.11`.)
+Prerequisites: **Python 3.11+** and **git**. (CI runs the suite on Python
+3.11; the project declares `>=3.11`.)
 
 ```sh
 git clone https://github.com/locriani/comack && cd comack
@@ -33,7 +62,9 @@ Or let the repo's script do all of it — including the `.env` seeding and the
 systemd unit rendering covered over on
 [self-hosting](self-hosting.md#systemd-venv--the-local-gpu-profile):
 `./scripts/setup.sh` is idempotent (every step skips itself when already
-done); `--ai` adds [the heavy stack](#4-add-the-heavy-ai-stack-optional).
+done); `--ai` adds [the heavy stack](#4-add-the-heavy-ai-stack-optional),
+`--dev` the test and lint tools, and `--no-systemd` keeps it from installing
+the unit (no `sudo`, nothing changed outside the checkout).
 
 The light core installs FastAPI, uvicorn, Pillow, NumPy, NLTK, httpx and
 pydantic-settings — everything the API, privacy scrambler, compositor and web
@@ -42,37 +73,48 @@ UI need. It deliberately excludes the heavy AI wheels (`torch`, `diffusers`,
 them, and every import they are needed for degrades gracefully without them.
 
 To also run the test suite you need the `dev` extra: `pip install -e '.[dev]'`.
-The suite runs without the heavy dependencies:
-`pytest -q` → **99 passed, 23 subtests passed** (verified on this exact install).
+The suite runs without the heavy dependencies, against a throwaway data
+directory and with real network access blocked: `pytest -q`. CI runs the same
+command (the badge on the README shows its state);
+[CONTRIBUTING.md](../CONTRIBUTING.md) has the faster loops.
 
 ## 2. First run
 
 ```sh
-uvicorn server.main:app --port 8000
-# or, from the repo root: ./run_server.sh  (binds 0.0.0.0 + --reload, dev-oriented)
+python -m server            # binds the HOST / PORT settings (.env); --host / --port override them
+# or, from the repo root: ./run_server.sh        (the same launcher from .venv)
+#                         ./run_server.sh --dev  (adds --reload, for development)
 ```
 
+`python -m server` (also installed as the `comack` command) is the one
+launcher the systemd unit, the Docker image and the scripts share, so `HOST`
+and `PORT` in `.env` decide the bind address everywhere. The default `HOST` is
+`0.0.0.0` (all interfaces); set `HOST=127.0.0.1` to keep a laptop install
+local.
+
 Open **http://localhost:8000/** — the first run leads with the setup wizard,
-described below. What the server log shows on a light install (verified
-output, lightly trimmed):
+described below. What the server log shows on a light install with no LLM
+configured (timestamps trimmed):
 
 ```
 INFO:     Started server process [2726]
 INFO:     Waiting for application startup.
 comack.main: No existing comic found. Generating initial comic Issue #001...
-comack.main: Executing comic generation cycle...
-comack.main: Gathered 0 dialogue snippets for this cycle.
+comack.main: ⚡ Nothing held; generating a comic for immediate display...
+comack.main: Executing comic generation cycle for device 'default'...
+comack.main: Gathered 0 dialogue snippets for this cycle (wanted 8; 0 left queued).
 comack.llm: LLM_URL is not set; skipping the LLM call
 comack.main: Error executing immediate comic cycle: the LLM did not invent a new arc; the next cycle retries
-comack.main: Comic scheduler started: 5.0-1440.0 min between comics.
+comack.main: Comic scheduler started: 60.0-720.0 min between comics.
 INFO:     Application startup complete.
 ```
 
 Read that honestly: the server boots, tries to generate a first comic, and —
 because no LLM is configured on a light install — reports that the cycle
 failed and will retry. The dashboard, wizard, settings, archive and reader all
-work; comics themselves need [backends](#4-add-the-heavy-ai-stack-optional).
-The same warning appears (once, per process) when audio arrives and
+work; comics themselves need [backends](#4-add-the-heavy-ai-stack-optional)
+(or [the demo](#0-the-one-command-demo), which needs none).
+A warning also appears (once, per process) when audio arrives and
 `faster-whisper` is absent:
 
 ```
@@ -80,10 +122,19 @@ comack.transcriber: Could not load faster-whisper: No module named 'faster_whisp
 Falling back to conversational mock/fallback transcriber.
 ```
 
-State lives in `data/` (SQLite database plus comic files, created at startup).
-A fresh database starts empty: the dashboard, archive and reader show their
-empty states ("No comics yet — trigger one with Generate Comic Now or wait for
-the 30-minute cycle") until the first comic completes.
+Read that one carefully: with `STT_BACKEND=auto` (the default) and no
+`faster-whisper`, the server substitutes canned stand-in phrases for what was
+said, so the light install can be explored end to end. That is not
+transcription. For a real deployment set `STT_BACKEND=whisper` — Whisper or
+nothing, never invented speech sent to your LLM. The three shipped
+[presets](../presets/) set it.
+
+State lives in `data/` (SQLite database plus comic files, created at startup;
+`COMACK_DATA_DIR` moves it). A fresh database starts empty: the dashboard,
+archive and reader show their empty states until the first comic completes. A
+new comic is generated once enough room notes have arrived, never sooner than
+`COMIC_MIN_MINUTES` (60) and never later than `COMIC_MAX_MINUTES` (720) after
+the last one; "New comic" on the dashboard skips the wait.
 
 ## 3. First-run onboarding
 
@@ -157,8 +208,8 @@ tone, 25 s room noise), listens on `/ws/events` for comic-refresh events, and
 puts the device's three front buttons on the keyboard.
 
 ```sh
-# terminal 1 — the server (light core is fine)
-uvicorn server.main:app --port 8000
+# terminal 1 — the server (light core is fine; so is ./scripts/demo.sh)
+python -m server
 
 # terminal 2 — the simulator, with a display (tkinter)
 python simulator/reterminal_sim.py --host localhost --port 8000
@@ -200,10 +251,10 @@ Two notes from verification:
 python simulator/reterminal_sim.py --host localhost --port 8000 --headless
 ```
 
-The server log confirms a working stream either way (verified):
+The server log confirms a working stream either way:
 
 ```
-comack.main: reTerminal E1001 audio streamer connected.
+comack.main: reTerminal audio streamer connected: device 'default'.
 ```
 
 ## The real device
@@ -216,17 +267,24 @@ except a running server reachable on your network.
 
 ## Verification notes
 
-What this page claims from execution (clean checkout, Python 3.13.14, Linux
-sandbox, no GPU, no display):
+What this page claims from execution (light core, no GPU):
 
-- `pip install -e '.[dev]'` (the light core plus pytest/ruff) and
-  `pytest -q` → 99 passed + 23 subtests passed.
-- `scripts/setup.sh` end-to-end on a clean checkout (light core): the second
-  run verified as a no-op, an edited `.env` left untouched, and the rendered
-  `comack.service.rendered` free of placeholders. `bash -n` and shellcheck
-  0.10.0 clean.
-- Server boot, startup log lines, and the honest first-comic failure shown
-  above.
+- `pip install -e '.[dev]'` (the light core plus pytest/ruff) and the full
+  `pytest -q` run. Test counts are not quoted here because they go stale; CI
+  is the record.
+- `scripts/demo.sh`: `tests/test_ops_files.py` runs it against a stand-in
+  interpreter and checks the settings file it writes, the data directory and
+  settings file it exports, and that it leaves `.env` and `data/` alone. It
+  was also run for real on a light install: the server started on
+  `127.0.0.1` with `DEMO_MODE=true` and served the dashboard.
+- `scripts/setup.sh`: the same test file runs it in a throwaway checkout with
+  a stand-in interpreter and checks the rendered unit (real user and paths,
+  `python -m server`, no placeholders), `--no-systemd`, `--dev`, and that an
+  existing `.env` is left untouched. Every tracked shell script passes
+  `bash -n` and shellcheck. Installing the unit on a real systemd host was
+  not exercised.
+- Server boot through `python -m server`, the startup log lines, and the
+  honest first-comic failure shown above.
 - All three connection probes and their "not installed / not configured"
   responses, via the UI and `POST /api/config/test/{llm,image,whisper}`.
 - The full onboarding walkthrough (with consent gate) and every screenshot
@@ -234,8 +292,8 @@ sandbox, no GPU, no display):
 - The simulator: headless streaming against the running server (server-side
   log evidence), and the GUI window rendered under a virtual display for the
   screenshot.
-- `docker compose config` — see [self-hosting](self-hosting.md) for what that
-  did and did not cover; the container build itself was **not** executed here.
+- Docker: see [self-hosting](self-hosting.md) for what was and was not
+  covered; the container build itself was **not** executed.
 
 Not executed for this page: the heavy `local-inference` install (wheels +
 GPU), real transcription/rendering, and device flashing. Those sections
