@@ -267,6 +267,13 @@ fn push_str(out: &mut heapless::Vec<u8, ENCODED_MAX>, value: &str) {
         .expect("bounded by ENCODED_MAX");
 }
 
+/// Real auth keys only — the secrets example's `tskey-auth-XXXX` placeholder
+/// must not start MicroLink (that path never registers).
+pub fn has_tailscale_key(key: &str) -> bool {
+    let key = key.trim();
+    !key.is_empty() && key != "tskey-auth-XXXX"
+}
+
 /// Cursor over encoded bytes; every read is bounds-checked.
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -314,6 +321,23 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn blank_tailscale_key_is_not_a_key() {
+        assert!(!has_tailscale_key(""));
+        assert!(!has_tailscale_key("  "));
+    }
+
+    #[test]
+    fn placeholder_tailscale_key_is_not_a_key() {
+        assert!(!has_tailscale_key("tskey-auth-XXXX"));
+        assert!(!has_tailscale_key(" tskey-auth-XXXX "));
+    }
+
+    #[test]
+    fn real_tailscale_key_is_a_key() {
+        assert!(has_tailscale_key("tskey-auth-kReal123"));
+    }
 
     /// A configuration with one of everything, built like the device
     /// builds its compile-time fallback.
