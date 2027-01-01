@@ -21,6 +21,9 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import ValidationError
 
 from server.config import ENV_FILE, PRESETS_DIR, Settings, format_validation_error, settings, suggest_alternative
+from server.generation import registry, runtime
+from server.generation.composition import AUTO, SELECTORS
+from server.generation.errors import PluginNotFound
 
 logger = logging.getLogger("comack.config_api")
 
@@ -34,7 +37,14 @@ RESTART_REQUIRED_FIELDS = {
     "HOST", "PORT",                          # uvicorn binds once
     "WHISPER_MODEL_SIZE", "WHISPER_DEVICE",  # faster-whisper model cached for process lifetime
     "HF_TOKEN",                              # read at pipeline load; also cached in ~/.cache/huggingface
+    "VAD_ENERGY_THRESHOLD", "VAD_SPEECH_PAD_SECONDS",  # a device's audio pipeline keeps the VAD it was built with
+    "MAX_BUFFERED_SPEECH_SECONDS",                     # likewise its speech buffer
 }
+
+# setting -> stage, for the four plugin selectors. They are hot: a change takes effect at
+# the next use of the stage (work already in flight keeps the plugin it started with).
+SELECTOR_STAGES = {setting: stage for stage, setting in SELECTORS.items()}
+STAGE_REBUILD_FIELDS = {*SELECTOR_STAGES, "DEMO_MODE"}
 
 MASKED = "********"
 _SECRET_NAME = re.compile(r"(?:API_?KEY|PASSWORD|PASSWD|SECRET|TOKEN)", re.IGNORECASE)
@@ -94,7 +104,26 @@ def persist_env_updates(updates: dict[str, str], env_path: Path | None = None) -
     return path
 
 
-def _field_type(info) -> dict[str, Any]:
+def selector_choices(stage: str) -> list[str]:
+    """What a selector accepts: `auto`, then every installed plugin of its stage."""
+    return [AUTO, *(name for name in registry.names(stage) if name != AUTO)]
+
+
+def selector_errors(changes: dict[str, Any]) -> list[str]:
+    """One readable error per selector naming a plugin that is not installed."""
+    errors = []
+    for setting, stage in SELECTOR_STAGES.items():
+        if setting not in changes:
+            continue
+        name, choices = str(changes[setting]).strip().lower(), selector_choices(stage)
+        if name not in choices:
+            errors.append(f"{setting}: {PluginNotFound(stage, name, choices)}")
+    return errors
+
+
+def _field_type(name: str, info) -> dict[str, Any]:
+    if name in SELECTOR_STAGES:
+        return {"value_type": "enum", "choices": selector_choices(SELECTOR_STAGES[name])}
     if get_origin(info.annotation) is Literal:
         return {"value_type": "enum", "choices": list(get_args(info.annotation))}
     return {"value_type": str(info.annotation).replace("<class '", "").replace("'>", "")}
@@ -106,7 +135,7 @@ def _field_metadata() -> dict[str, dict[str, Any]]:
             "description": info.description,
             "runtime_adjustable": name not in RESTART_REQUIRED_FIELDS,
             "secret": is_secret_field(name),
-            **_field_type(info),
+            **_field_type(name, info),
         }
         for name, info in Settings.model_fields.items()
     }
@@ -159,10 +188,15 @@ async def patch_config(updates: dict[str, Any] = Body(..., description="Object o
     except ValidationError as error:
         raise HTTPException(status_code=400, detail={"errors": format_validation_error(error)}) from error
 
+    if errors := selector_errors(changes):
+        raise HTTPException(status_code=400, detail={"errors": errors})
+
     results: dict[str, str] = {}
     for name in changes:
         setattr(settings, name, getattr(candidate, name))
         results[name] = "restart_required" if name in RESTART_REQUIRED_FIELDS else "applied"
+    if STAGE_REBUILD_FIELDS & changes.keys():
+        runtime.reset()  # the next use of a stage builds the newly selected plugin
 
     notes = []
     try:
