@@ -55,16 +55,24 @@ DEMO_ENV="$DEMO_DIR/demo.env"
 DEMO_HOST="127.0.0.1"
 
 ensure_venv() {
-    if [ -x "$VENV_PY" ]; then
-        return 0
+    if [ ! -x "$VENV_PY" ]; then
+        if ! command -v python3 >/dev/null 2>&1; then
+            echo "error: python3 not found. Install Python 3.11 or newer and re-run." >&2
+            exit 1
+        fi
+        if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+            echo "error: Python 3.11 or newer is required; python3 is $(python3 --version 2>&1)." >&2
+            exit 1
+        fi
+        echo "== Creating .venv (first run only)"
+        python3 -m venv "$ROOT/.venv"
     fi
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "error: python3 not found. Install Python 3.11 or newer and re-run." >&2
-        exit 1
+    # Installed-package metadata is the "already done" marker, so a first run
+    # whose install failed or was interrupted is finished by the next one.
+    if ! "$VENV_PY" -c 'import importlib.metadata as m; m.version("comack")' >/dev/null 2>&1; then
+        echo "== Installing the light core into .venv"
+        "$VENV_PY" -m pip install -e "$ROOT"
     fi
-    echo "== Creating .venv and installing the light core (first run only)"
-    python3 -m venv "$ROOT/.venv"
-    "$VENV_PY" -m pip install -e "$ROOT"
 }
 
 # Written once; later edits (yours, or the dashboard's Settings page) are kept.

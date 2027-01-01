@@ -82,11 +82,14 @@ def setup_tree(tmp_path):
         shutil.copy(ROOT / name, tree / name)
     log = tree / "python-calls.log"
     write_stub(tree / ".venv" / "bin", "python", f'echo "$@" >> "{log}"\nexit 0\n')
+    # setup.sh checks the machine's python3 before anything else; stand in the
+    # interpreter running the tests, so an old system python3 does not fail them.
+    write_stub(tmp_path / "stubs", "python3", f'exec "{sys.executable}" "$@"\n')
     return tree
 
 
-def run_setup(tree: Path, *flags: str, path_prefix: Path | None = None):
-    return run([BASH, tree / "scripts" / "setup.sh", *flags], cwd=tree, path_prefix=path_prefix)
+def run_setup(tree: Path, *flags: str):
+    return run([BASH, tree / "scripts" / "setup.sh", *flags], cwd=tree, path_prefix=tree.parent / "stubs")
 
 
 def test_setup_renders_a_unit_that_honours_settings(setup_tree):
@@ -106,7 +109,7 @@ def test_setup_no_systemd_never_asks_for_root(setup_tree, tmp_path):
     for tool in ("sudo", "systemctl"):
         write_stub(stubs, tool, f'touch "{called}"\nexit 0\n')
 
-    result = run_setup(setup_tree, "--no-systemd", path_prefix=stubs)
+    result = run_setup(setup_tree, "--no-systemd")
 
     assert result.returncode == 0, result.stderr
     assert not called.exists()
@@ -419,6 +422,47 @@ def test_demo_port_option_reaches_the_launcher(demo_tree):
     assert "http://127.0.0.1:8123/" in result.stdout
 
 
+def test_demo_refuses_a_python_too_old_before_making_a_venv(tmp_path):
+    """Stock macOS has python3 3.9: the venv would be made, the install would
+    fail, and every later run would find .venv and skip the install."""
+    tree = tmp_path / "checkout"
+    (tree / "scripts").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts" / "demo.sh", tree / "scripts" / "demo.sh")
+    stubs = tmp_path / "stubs"
+    write_stub(stubs, "python3", 'case "$1" in\n'
+               '  -c) exit 1 ;;\n'                      # "is this 3.11 or newer?" -> no
+               '  --version) echo "Python 3.9.6" ;;\n'
+               '  -m) mkdir -p "$3/bin" && printf \'#!/bin/sh\\nexit 1\\n\' > "$3/bin/python"'
+               ' && chmod +x "$3/bin/python" ;;\n'      # `-m venv DIR`: a venv whose pip fails
+               'esac\n')
+
+    result = run([BASH, tree / "scripts" / "demo.sh"], cwd=tree, path_prefix=stubs)
+
+    assert result.returncode == 1
+    assert "3.11" in result.stderr and "3.9.6" in result.stderr
+    assert not (tree / ".venv").exists()
+
+
+def test_demo_finishes_an_install_that_did_not_complete(demo_tree):
+    """A .venv without Comack in it (pip was interrupted or failed) must be
+    installed into, not started."""
+    installed = demo_tree / "installed"
+    log = demo_tree / "python-calls.log"
+    write_stub(demo_tree / ".venv" / "bin", "python",
+               f'echo "$*" >> "{log}"\n'
+               f'case "$*" in\n'
+               f'  *importlib.metadata*) [ -f "{installed}" ]; exit ;;\n'
+               f'  *"pip install"*) touch "{installed}"; exit 0 ;;\n'
+               f'esac\necho "ARGS=$*"\n')
+
+    first = run_demo(demo_tree)
+    second = run_demo(demo_tree)
+
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls.count(f"-m pip install -e {demo_tree.resolve()}") == 1  # the second run skips it
+    assert reported(first)["ARGS"] == reported(second)["ARGS"] == "-m server"
+
+
 def test_demo_rejects_unknown_options(demo_tree):
     result = run_demo(demo_tree, "--bogus")
 
@@ -490,6 +534,7 @@ def test_numpy_floor_is_the_one_the_dither_reference_needs():
     ".coverage", "coverage.xml", "htmlcov/index.html", "data/comack.db-wal", "data/comack.db-shm",
     "data/cache/pools.json", "data/demo/demo.env", ".claude/worktrees/x/README.md",
     "node_modules/x/index.js", ".env.local", "server.pem",
+    ".pio/build/firmware.bin", ".venv_pio/bin/python",  # leftovers in checkouts from the C firmware days
 ])
 def test_generated_and_secret_files_are_ignored(path):
     assert run(["git", "-C", ROOT, "check-ignore", "-q", path]).returncode == 0

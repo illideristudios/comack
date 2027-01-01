@@ -20,6 +20,7 @@ STALE_PHRASES = [
     "`FLUX_DEVICE=cpu`/`auto`",
     "full pinned set",         # requirements.txt holds floors, not pins
     "5.0-1440.0 min",          # the old scheduler defaults in a log example
+    "Generate Comic Now",      # the dashboard button is "New comic"
 ]
 
 
@@ -62,6 +63,14 @@ def test_self_hosting_describes_the_unit_that_ships():
     assert "SNEAKY_SILENCE_SECONDS=0" not in text
     assert "once the on-device portal ships" not in text
     assert "python -m server" in text
+
+
+def test_self_hosting_commands_are_safe_to_paste_on_a_configured_machine():
+    """setup.sh is re-run safe; a `cp preset .env` next to it would wipe the
+    access token and API keys of an existing install."""
+    commands = "\n".join(re.findall(r"```sh\n(.*?)```", read("docs/self-hosting.md"), re.S))
+    assert "./scripts/setup.sh" in commands
+    assert not re.search(r"^cp presets/", commands, re.M)
 
 
 def test_roadmap_does_not_contradict_itself_or_the_compose_file():

@@ -15,6 +15,8 @@ data/cache/
 data/demo/
 data/audio/*
 .DS_Store
+.pio/
+.venv_pio/
 firmware/target/
 firmware/esp/target/
 firmware/esp/.embuild/

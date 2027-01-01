@@ -60,7 +60,7 @@ to check, in order:
 4. **Waiting on cadence.** With mining healthy, a comic needs
    `DEFAULT_LINES_WANTED` scrambled lines, and never more often than
    `COMIC_MIN_MINUTES`. `/api/status` shows `lines_collected` vs
-   `lines_wanted` — "Generate Comic Now" bypasses the wait.
+   `lines_wanted` — "New comic" on the dashboard bypasses the wait.
 
 ## Whisper model downloads
 

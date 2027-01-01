@@ -94,10 +94,14 @@ no `sudo`, nothing changed outside the checkout.
 
 ```sh
 ./scripts/setup.sh            # add --ai for the local inference stack
-cp presets/local-gpu.env .env # optional: start from a hardware profile instead of the defaults
 sudo systemctl enable --now comack
 journalctl -u comack -f       # watch the startup log
 ```
+
+To start from the local-GPU hardware profile instead of the defaults, pick it
+in the onboarding wizard. On a fresh install you can also copy
+`presets/local-gpu.env` over `.env` before the first start; that replaces the
+whole file, so do not do it on a machine that is already configured.
 
 The unit sets no Comack setting. It starts `.venv/bin/python -m server`,
 which binds the `HOST` and `PORT` settings, waits for
