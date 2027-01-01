@@ -40,11 +40,33 @@ def api_url(base_url: str, path: str) -> str:
     return f"{base}/{path}" if base.endswith("/v1") else f"{base}/v1/{path}"
 
 
+def unsendable_position(api_key: str) -> int | None:
+    """1-based position of the first character an HTTP header cannot carry
+    (anything but printable ASCII), or None when the key can be sent."""
+    return next((at for at, char in enumerate(api_key, 1) if not " " <= char <= "~"), None)
+
+
+class UnsendableKey(ValueError):
+    """An API key no HTTP header can carry. Says where the problem is, never what the key is."""
+
+    def __init__(self, position: int):
+        self.position = position
+        super().__init__(f"the API key cannot be sent: character {position} is not plain printable ASCII "
+                         "(often a stray symbol or line break from copy-paste)")
+
+
 def bearer_headers(api_key: str) -> Dict[str, str]:
     """The Authorization header for `api_key`, trimmed (a key pasted with a trailing space or
-    line break is otherwise refused as an illegal header value); none for an empty key."""
+    line break is otherwise refused as an illegal header value); none for an empty key.
+    Raises UnsendableKey for a key the transport would refuse: its error quotes the header,
+    and callers up the stack log and store the errors they catch."""
     key = api_key.strip()
-    return {"Authorization": f"Bearer {key}"} if key else {}
+    if not key:
+        return {}
+    position = unsendable_position(key)
+    if position is not None:
+        raise UnsendableKey(position)
+    return {"Authorization": f"Bearer {key}"}
 
 
 def redacted(text: str, secret: str) -> str:

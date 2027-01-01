@@ -135,10 +135,7 @@ def _internal_error(result: Dict[str, Any], error: Exception, secret: str = "") 
     return result
 
 
-def _unsendable_position(api_key: str) -> int | None:
-    """1-based position of the first character an HTTP header cannot carry
-    (anything but printable ASCII), or None when the key can be sent."""
-    return next((at for at, char in enumerate(api_key, 1) if not " " <= char <= "~"), None)
+_unsendable_position = llm.unsendable_position  # the rule llm.bearer_headers enforces
 
 
 def _invalid_api_key(result: Dict[str, Any], setting: str, position: int) -> Dict[str, Any]:

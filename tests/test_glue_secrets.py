@@ -13,6 +13,7 @@ from server.config import settings
 from server.render import flux_generator as fg
 
 BAD_KEY = "sk-live-caf\u00e9\u2026topsecret"  # pasted with an accent and an ellipsis
+SPLIT_KEY = "sk-live\ntopsecret"  # pasted with a line break in the middle: ASCII, but no header carries it
 
 
 def image_response() -> httpx.Response:
@@ -36,6 +37,14 @@ def image_api(monkeypatch):
     return sent
 
 
+def refuse_like_h11(request: httpx.Request) -> httpx.Response:
+    """What the real transport does with a header value it cannot carry: it quotes it."""
+    value = request.headers.get("authorization", "")
+    if any(not " " <= char <= "~" for char in value):
+        raise httpx.LocalProtocolError(f"Illegal header value {value.encode()!r}")
+    return image_response()
+
+
 # --- the shared helpers ---
 
 def test_redacted_blanks_the_secret_as_written_and_as_repr_writes_it():
@@ -57,6 +66,18 @@ def test_the_connection_probes_use_the_shared_redaction():
     assert not hasattr(config_test, "_redacted")
 
 
+@pytest.mark.parametrize("key", [SPLIT_KEY, "sk-live\x00topsecret", BAD_KEY])
+def test_no_header_is_built_from_a_key_that_cannot_be_sent(key):
+    with pytest.raises(llm.UnsendableKey) as refused:
+        llm.bearer_headers(f" {key} ")
+    assert "topsecret" not in str(refused.value) and "sk-live" not in repr(refused.value)
+    assert refused.value.position == config_test._unsendable_position(key)
+
+
+def test_a_key_with_spaces_inside_is_still_sent_as_typed():
+    assert llm.bearer_headers("two words") == {"Authorization": "Bearer two words"}
+
+
 # --- the chat path ---
 
 def test_a_key_that_cannot_be_sent_reaches_neither_the_log_nor_the_prompt_log(caplog):
@@ -70,6 +91,29 @@ def test_a_key_that_cannot_be_sent_reaches_neither_the_log_nor_the_prompt_log(ca
     assert entry["output"].startswith("error: ")
     for text in (caplog.text, entry["output"]):
         assert BAD_KEY not in text and "topsecret" not in text
+
+
+def test_a_key_with_a_line_break_inside_reaches_neither_the_log_nor_the_prompt_log(monkeypatch, caplog):
+    sent = []
+    real_client = httpx.AsyncClient
+
+    def route(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return refuse_like_h11(request)
+
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(route), **kwargs))
+    settings.LLM_URL = "http://llm.test:8080"
+    settings.LLM_API_KEY = SPLIT_KEY
+    llm.prompt_log.clear()
+    with caplog.at_level(logging.DEBUG, logger="comack.llm"):
+        assert asyncio.run(llm.complete_json("system", "user")) is None
+
+    (entry,) = llm.prompt_log
+    assert sent == []  # refused before anything was sent
+    assert entry["output"].startswith("error: ")
+    for text in (caplog.text, entry["output"]):
+        assert "topsecret" not in text and "sk-live" not in text
 
 
 # --- the remote image path ---
@@ -94,6 +138,28 @@ def test_remote_image_failure_never_logs_the_key(image_api, caplog):
             fg.flux_generator._generate_via_api("comic panel: a cat", (380, 420))
     assert image_api == []  # refused before anything was sent
     assert BAD_KEY not in caplog.text and "topsecret" not in caplog.text
+
+
+def test_remote_image_retries_never_log_a_key_with_a_line_break_inside(monkeypatch, caplog):
+    sent = []
+    real_client = httpx.Client
+
+    def route(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return refuse_like_h11(request)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(route), **kwargs))
+    monkeypatch.setattr(fg, "RETRY_DELAYS_S", (0,))
+    settings.FLUX_API_URL = "http://gpu-box:8000"
+    settings.FLUX_API_KEY = SPLIT_KEY
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(fg.PanelArtFailed) as failed:
+            fg.flux_generator.generate_panel_art("a cat", (380, 420))
+
+    assert sent == []  # refused before anything was sent
+    assert "retrying" in caplog.text  # the retry warning that used to quote the header
+    for text in (caplog.text, str(failed.value)):
+        assert "topsecret" not in text and "sk-live" not in text
 
 
 def test_image_probe_with_the_saved_key_trims_it(client, monkeypatch):

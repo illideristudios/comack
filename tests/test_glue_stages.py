@@ -1,5 +1,6 @@
 """One broken generation stage must not take the others, the status API or the boot down;
 the fabrication flag follows a hot stage change; and listing plugins is a cached scan."""
+import asyncio
 import logging
 import tempfile
 import threading
@@ -218,6 +219,29 @@ def test_a_slow_startup_probe_blocks_neither_startup_nor_the_event_loop(quiet_bo
             release.set()
             main_module.app.router.routes.pop()
     assert probe_threads and probe_threads[0] not in loop_threads
+
+
+def test_a_slow_probe_of_a_replaced_stage_does_not_overwrite_the_newer_answer():
+    release_old = threading.Event()
+
+    class Replaced(FakeSTT):
+        def will_fabricate(self):
+            release_old.wait(5)
+            return False
+
+    old, new = Replaced(), WouldFabricate()
+
+    async def change_stages_while_the_old_probe_is_out():
+        slow = asyncio.create_task(main_module._check_stt(old))
+        await asyncio.sleep(0)  # the old probe is now in its worker thread
+        await main_module._check_stt(new)
+        release_old.set()
+        await slow
+
+    asyncio.run(change_stages_while_the_old_probe_is_out())
+
+    assert main_module.stt_fabricating(new) is True
+    assert main_module.stt_fabricating(old) is False
 
 
 def _record_thread(seen: list):
