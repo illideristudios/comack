@@ -44,6 +44,8 @@ use comack_core::application::{
     load_with_source, AudioStreamer, ComicViewer, ConfigSource, StreamerConfig, ViewerConfig,
 };
 use comack_core::config::{self, AUDIO_CHUNK_SAMPLES, AUDIO_SAMPLE_RATE_HZ, AUDIO_WS_PATH};
+use comack_core::domain::device_config::has_tailscale_key;
+use comack_core::domain::wifi::power_save_for;
 use comack_core::domain::{DeviceConfig, Frame, FRAME_BYTES};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::cpu::Core;
@@ -211,7 +213,9 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow::anyhow!("wifi connecting screen: {e:?}"))?;
     }
 
-    let online = wifi::supervise_networks(wifi, config.networks.clone())?;
+    // Modem sleep only without a tailnet: WireGuard wants low latency.
+    let power_save = power_save_for(has_tailscale_key(config.tailscale_auth_key.as_str()));
+    let online = wifi::supervise_networks(wifi, config.networks.clone(), power_save)?;
     wait_for_wifi(
         &online,
         &primary_ssid,
@@ -256,10 +260,7 @@ fn main() -> Result<()> {
             &setup_hold,
         )?;
     } else {
-        info!(
-            "Starting Tailscale (auth key {:.15}...)",
-            auth_key.to_string_lossy()
-        );
+        info!("Starting Tailscale (auth key configured)");
         if stored {
             screens::joining_tailscale(&mut display, &mut frame)
                 .map_err(|e| anyhow::anyhow!("tailscale joining screen: {e:?}"))?;
@@ -293,13 +294,6 @@ fn main() -> Result<()> {
         )?;
     }
     unreachable!("run_viewer never returns")
-}
-
-/// Real auth keys only — the secrets example's `tskey-auth-XXXX` placeholder
-/// must not start MicroLink (that path never registers).
-fn has_tailscale_key(key: &str) -> bool {
-    let key = key.trim();
-    !key.is_empty() && key != "tskey-auth-XXXX"
 }
 
 /// The configuration the device runs with: what the on-chip store holds,

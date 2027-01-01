@@ -6,11 +6,15 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use comack_core::domain::wifi::PowerSave;
 use comack_core::domain::{NetworkRotation, WifiCredentials, MAX_NETWORKS};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::modem::WifiModemPeripheral;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
-use esp_idf_svc::sys::{esp, esp_wifi_set_ps, wifi_ps_type_t_WIFI_PS_NONE};
+use esp_idf_svc::sys::{
+    esp, esp_wifi_set_ps, wifi_ps_type_t, wifi_ps_type_t_WIFI_PS_MIN_MODEM,
+    wifi_ps_type_t_WIFI_PS_NONE,
+};
 use esp_idf_svc::wifi::{
     AccessPointInfo, AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi,
 };
@@ -53,10 +57,12 @@ pub fn stack(
 /// Configures a (already-constructed, stopped) stack for station mode on
 /// `networks` and starts the supervisor. The provisioning path calls this
 /// after the portal's access point has shut down; main calls it directly
-/// on a normal boot.
+/// on a normal boot. `power_save` is the radio sleep policy for this boot
+/// (see [`comack_core::domain::wifi::power_save_for`]).
 pub fn supervise_networks(
     mut wifi: BlockingWifi<EspWifi<'static>>,
     networks: heapless::Vec<WifiCredentials, MAX_NETWORKS>,
+    power_save: PowerSave,
 ) -> Result<Arc<Latch>> {
     let Some(rotation) = NetworkRotation::new(networks) else {
         anyhow::bail!(
@@ -65,9 +71,8 @@ pub fn supervise_networks(
     };
     wifi.set_configuration(&client_config(rotation.current(), AuthMethod::WPA2WPA3Personal, None)?)?;
     wifi.start()?;
-    // Power save off: WireGuard wants low latency.
     // SAFETY: Wi-Fi is initialised and started.
-    esp!(unsafe { esp_wifi_set_ps(wifi_ps_type_t_WIFI_PS_NONE) })?;
+    esp!(unsafe { esp_wifi_set_ps(ps_type(power_save)) })?;
 
     let online = Arc::new(Latch::new());
     let signal = online.clone();
@@ -76,6 +81,14 @@ pub fn supervise_networks(
         .stack_size(8192)
         .spawn(move || supervise(wifi, rotation, &signal))?;
     Ok(online)
+}
+
+/// The ESP-IDF power-save constant for a domain policy.
+fn ps_type(power_save: PowerSave) -> wifi_ps_type_t {
+    match power_save {
+        PowerSave::None => wifi_ps_type_t_WIFI_PS_NONE,
+        PowerSave::MinModem => wifi_ps_type_t_WIFI_PS_MIN_MODEM,
+    }
 }
 
 /// Optional 2.4 GHz BSSID + channel from a scan (defeats band-steering that

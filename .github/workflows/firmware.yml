@@ -47,3 +47,12 @@ jobs:
       - name: Placeholder secrets
         run: cp src/secrets.rs.example src/secrets.rs
       - run: cargo build --release
+      - name: Build for the E1002 (Spectra 6) board
+        run: cargo build --release --features e1002
+      # First pass: collect findings without turning main red.
+      - name: Format check (advisory)
+        continue-on-error: true
+        run: cargo fmt --check
+      - name: Clippy (advisory)
+        continue-on-error: true
+        run: cargo clippy --release

@@ -88,6 +88,8 @@ for the desktop simulator, not for a real device. Set your server's hostname
 there before flashing an ESP target (the value is compiled in; a
 runtime-stored config on the device overrides it later).
 
+All ESP-IDF configuration lives in `firmware/esp/sdkconfig.defaults`; the build reads no other sdkconfig file.
+
 `esp-idf-sys` builds the vendored C components in `components/`. It also generates Rust bindings for `microlink.h` as `esp_idf_svc::sys::microlink`.
 
 ## Provisioning a device
@@ -267,6 +269,38 @@ boundary.
 - **Not executed (hardware):** an actual NVS read/write cycle on the ESP32-S3
   and switching the radio into access-point mode. Both are on the setup
   portal PR's hardware checklist; no QEMU emulation exists in this repo.
+
+## Power
+
+The device is designed for USB power; there is no battery budget and no
+deep or light sleep between polls.
+
+- **Tailnet mode** (a Tailscale auth key is configured): Wi-Fi power save is
+  off (`WIFI_PS_NONE`), because WireGuard wants low latency.
+- **LAN-only mode** (no auth key): the radio uses modem sleep
+  (`WIFI_PS_MIN_MODEM`), staying associated and waking for DTIM beacons.
+
+The rule is `comack_core::domain::wifi::power_save_for`, unit-tested on the
+host. **Not measured:** current draw in either mode, and whether modem sleep
+affects the continuous audio stream. The owner's manual check on hardware:
+boot LAN-only, confirm the server keeps receiving audio chunks without gaps
+or reconnects, and that button presses and comic fetches still respond.
+
+## Security model
+
+- **Secrets are stored unencrypted.** The Wi-Fi passwords, the device token
+  and the Tailscale auth key sit in plain text in the `comack` NVS namespace
+  (or in the firmware image, for the compile-time `secrets.rs` fallback).
+  Neither flash encryption nor NVS encryption is enabled, so anyone with
+  physical access to the board can read them over USB.
+- **Comack's own log lines carry no secrets.** The firmware logs whether an
+  auth key is configured, never any part of it. The vendored MicroLink
+  component's logging was not audited.
+- **Erasing.** Before handing a device on, wipe the whole flash (stored
+  config and firmware image) with `espflash erase-flash`, then revoke the
+  Tailscale auth key and the device token on their servers. Holding all
+  three buttons for 10 s only reopens the portal to overwrite the stored
+  config; it is not a secure erase.
 
 ## Board wiring
 
