@@ -49,6 +49,8 @@ BUILTINS: dict[str, dict[str, str]] = {
 
 OPTION_PREFIX = "COMACK_PLUGIN_"
 _DIST = "comack"
+# Shadowing plugins already reported: listings are polled, the warning is said once each.
+_reported_shadows: set[tuple[str, str, str]] = set()
 
 
 def _group(stage: str) -> str:
@@ -64,11 +66,19 @@ def _third_party(stage: str) -> dict:
     for ep in entry_points(group=_group(stage)):
         name = ep.name.lower()
         if name in BUILTINS[stage]:
-            logger.warning("Ignoring %s plugin %r from entry point %s: it would shadow the "
-                           "built-in of that name; the built-in is used.", stage, ep.name, ep.value)
+            _report_shadow(stage, ep)
             continue
         found.setdefault(name, ep)
     return found
+
+
+def _report_shadow(stage: str, ep) -> None:
+    key = (stage, ep.name, ep.value)
+    if key in _reported_shadows:
+        return
+    _reported_shadows.add(key)
+    logger.warning("Ignoring %s plugin %r from entry point %s: it would shadow the "
+                   "built-in of that name; the built-in is used.", stage, ep.name, ep.value)
 
 
 def _own_version() -> str | None:
