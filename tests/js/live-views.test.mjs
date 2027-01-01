@@ -117,6 +117,7 @@ const server = {
   '/api/comics/history': [],
 };
 const patches = [];
+let slow = null;   // { path, until }: while set, a GET of `path` is answered as of now, but only once `until` resolves
 globalThis.fetch = async (path, { method = 'GET', body } = {}) => {
   let answer = server[path.split('?')[0]] ?? {};
   if (method === 'PATCH') {
@@ -125,7 +126,9 @@ globalThis.fetch = async (path, { method = 'GET', body } = {}) => {
     Object.assign(server['/api/config'].values, updates);
     answer = { results: Object.fromEntries(Object.keys(updates).map((k) => [k, 'applied'])), notes: [] };
   }
-  return { ok: true, status: 200, json: async () => structuredClone(answer) };
+  answer = structuredClone(answer);
+  if (slow?.path === path) await slow.until;
+  return { ok: true, status: 200, json: async () => answer };
 };
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
 const push = async (event) => { socket.onmessage({ data: JSON.stringify(event) }); await settle(); };
@@ -148,6 +151,21 @@ for (const event of ['STAGES_CHECKED', 'INIT_SNAPSHOT']) {
     assert.equal(banner.hidden, true);
   });
 }
+
+test('a status answer from before the check, arriving last, does not hide the warning', async () => {
+  const banner = byId('sttFabricatingBanner');
+  let release;
+  slow = { path: '/api/status', until: new Promise((resolve) => { release = resolve; }) };
+  await push({ event: 'INIT_SNAPSHOT' });            // asked while the check still runs: "not made up"
+  slow = null;
+  server['/api/status'].stages.stt_fabricating = true;
+  await push({ event: 'STAGES_CHECKED' });
+  assert.equal(banner.hidden, false);
+  release();
+  await settle();
+  assert.equal(banner.hidden, false);
+  server['/api/status'].stages.stt_fabricating = false;
+});
 
 test("another room's queued comic leaves the house card alone", async () => {
   const held = { has_stealth_comic: true, pending_issue_number: 7 };
@@ -207,6 +225,21 @@ test('a module that failed to start shows why instead of "Running"', async () =>
   assert.doesNotMatch(line.textContent, /Running/);
 });
 
+test('a module found broken by a later check says so without a save or a reload', async () => {
+  const { line } = await openSettings('IMAGE_BACKEND', 'acme', { choices: ['acme', 'auto'], stage: 'image' });
+  assert.match(line.textContent, /Running acme/);
+  let release;
+  slow = { path: '/api/plugins', until: new Promise((resolve) => { release = resolve; }) };
+  await push({ event: 'STAGES_CHECKED' });           // an answer from before the failure is known, held back
+  slow = null;
+  server['/api/plugins'].stage_errors = { image: 'no licence file' };
+  await push({ event: 'STAGES_CHECKED' });
+  assert.match(line.textContent, /Not working .* no licence file/);
+  release();
+  await settle();
+  assert.match(line.textContent, /Not working .* no licence file/, 'the older answer does not win');
+});
+
 // ── consent ─────────────────────────────────────────────────────────────
 test('the consent step says what really happens to speech', () => {
   initOnboarding({ values: {} }, { onComplete() {} });
@@ -218,6 +251,7 @@ test('the consent step says what really happens to speech', () => {
   for (const claim of [
     /while a device is connected, speech is detected continuously/i,
     /held in memory and transcribed on this server/i,
+    /about every 10 seconds to listen for a secret phrase/i,
     /scrambled and sent to the LLM you configured/i,
     /lines .* are stored/i,
     /sneaky mode only delays when a finished comic is shown/i,

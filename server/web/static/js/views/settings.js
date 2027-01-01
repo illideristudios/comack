@@ -9,6 +9,7 @@
 import { apiJson, ApiError, isMasked } from '../api.js';
 import { el, labelFor } from '../dom.js';
 import { GROUPS, describeStages, groupFields } from '../settings-groups.js';
+import { onEvent } from '../ws.js';
 
 const FIELD_LABELS = {
   LLM_URL: 'API URL',
@@ -167,13 +168,19 @@ export function initSettings(root, initialConfig) {
     }
   }
 
+  let pluginsAsked = 0;   // a save and a STAGES_CHECKED event can overlap: the last one asked wins
+
   /** Ask the server what is running; the header's Demo badge listens too. */
   async function loadPlugins() {
+    pluginsAsked += 1;
+    const mine = pluginsAsked;
     try {
       const plugins = await apiJson('/api/plugins');
+      if (mine !== pluginsAsked) return;
       stages = describeStages(plugins);
       window.dispatchEvent(new CustomEvent('plugins-changed', { detail: plugins }));
     } catch {
+      if (mine !== pluginsAsked) return;
       stages = {};   // the selectors still work; only the "running" lines go blank
     }
     paintStages();
@@ -352,6 +359,7 @@ export function initSettings(root, initialConfig) {
 
   root.querySelector('#saveSettings').addEventListener('click', save);
   revealToggle?.addEventListener('change', () => { dirty.clear(); reloadValues(); });
+  onEvent('STAGES_CHECKED', loadPlugins);   // a module can turn out broken after the save was answered
   render();
   loadPlugins();
 }

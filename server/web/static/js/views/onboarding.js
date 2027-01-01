@@ -348,7 +348,7 @@ export function initOnboarding(config, { onComplete }) {
         el('div', { class: 'border-2 border-amber-700 bg-amber-950/30 rounded-xl p-4 space-y-3' },
           el('p', { class: 'text-sm text-amber-200 font-bold' }, '\u{1F508} This device listens to the room.'),
           el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
-            'While a device is connected, speech is detected continuously, held in memory and transcribed on this server every few minutes. Everyone who can be heard in this space should know that. The audio and the raw transcript are not saved.'),
+            'While a device is connected, speech is detected continuously, held in memory and transcribed on this server: in a batch every few minutes, and about every 10 seconds to listen for a secret phrase. Everyone who can be heard in this space should know that. The audio and the raw transcript are not saved.'),
           el('p', { class: 'text-sm text-gray-300 leading-relaxed' },
             'The transcript is scrambled and sent to the LLM you configured, which may be a hosted service. The lines it writes from it are stored on this server and sent to the LLM again to write each comic.'),
           el('p', { class: 'text-sm text-gray-300 leading-relaxed' },

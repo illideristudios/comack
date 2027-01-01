@@ -45,9 +45,14 @@ for (const tab of tabs) {
 // Identity comes from the server (hostname, bound port, display model) — the
 // header never hardcodes device labels. The same answer says whether the
 // speech stage is making its text up, which the page must not hide.
+let statusAsked = 0;   // several things ask at once: only the last one asked is drawn
+
 async function renderStatus() {
+  statusAsked += 1;
+  const mine = statusAsked;
   try {
     const { identity, stages } = await apiJson('/api/status');
+    if (mine !== statusAsked) return;
     $('identityLine').textContent = `${identity.hostname}:${identity.port} \u2022 ${identity.display}`;
     $('sttFabricatingBanner').hidden = !stages?.stt_fabricating;
   } catch { /* a wrong label is worse than no label */ }
