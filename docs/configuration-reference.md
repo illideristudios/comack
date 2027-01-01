@@ -23,6 +23,10 @@ Grouped like `.env.example`.
   `restart_required`. Everything else applies immediately (`applied`);
   cadence/loop fields take effect on their next scheduler tick, and `FLUX_*`
   fields on the next render (the render pipeline is released between comics).
+- **Relocating data and `.env`.** `COMACK_DATA_DIR` and `COMACK_ENV_FILE`
+  (see [Data & .env locations](#data--env-locations-process-environment-only))
+  move the data directory and the settings file; everything above then applies
+  to the relocated file.
 - **Unknown variables.** Comack-looking env vars that match no setting
   (`LLM_API_KEY`, a misspelled `COMIC_…`, …) log a warning at startup, with a
   "did you mean" suggestion when one is close. `DISPLAY_WIDTH`/`HEIGHT` are
@@ -31,6 +35,18 @@ Grouped like `.env.example`.
   are masked in `GET /api/config` and the settings page; add
   `?include_secrets=true` to reveal, or use the settings page's "reveal
   secrets" toggle.
+
+## Data & .env locations (process environment only)
+
+Read once at import from the **real process environment** (systemd unit,
+Compose `environment:`, shell). They decide where `.env` itself lives, so
+writing them in a `.env` file has no effect; they are not settings fields and
+do not appear in `GET /api/config`. Unset or empty keeps the default.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `COMACK_DATA_DIR` | `<repo>/data` | Directory holding `comack.db`, `comics/` and `audio/` (created at startup). Relative paths resolve against the working directory; `~` is expanded. |
+| `COMACK_ENV_FILE` | `<repo>/.env` | The settings file that is read at startup and that the Settings page / `PATCH /api/config` persist to. |
 
 ## Server network bindings
 
@@ -94,6 +110,7 @@ Clients carry the pair as build-time constants (firmware: `DEVICE_ID` /
 | `LLM_MODEL` | str | `""` | — | hot | Model name sent with each request (llama.cpp ignores it; OpenRouter wants e.g. `anthropic/claude-3.5-sonnet`). |
 | `LLM_API_KEY` | str | `""` | — | hot* | Bearer token for the story LLM endpoint (OpenRouter, OpenAI, …). Sent on every chat call and the connectivity probe when set (masked in GET `/api/config`). Leave empty for local servers that do not authenticate. |
 | `MINER_LLM_URL` | str | `""` | — | hot | Separate small, fast server for the per-sentence miner pass (empty = `LLM_URL`). |
+| `MINER_LLM_MODEL` | str | `""` | — | hot | Model for miner passes (empty = `LLM_MODEL`). Use a free OpenRouter slug, e.g. `openai/gpt-oss-20b:free`, to keep the story on a paid model. |
 
 ## Hugging Face
 
@@ -166,6 +183,44 @@ comic fails loudly (`PanelArtFailed`; nothing is published) and remote calls
 show up in `/api/prompts` like local renders do. Empty `FLUX_API_URL` is the
 unchanged local path. The Docker image still ships the AI stack this round;
 slimming it for remote-only installs is future work.
+
+## Pipeline stages (plugins) & demo mode
+
+| Setting | Type | Default | Bounds | Restart | Meaning |
+|---|---|---|---|---|---|
+| `DEMO_MODE` | bool | `false` | — | restart† | Run the whole pipeline on canned, offline stand-ins (no LLM, GPU or network): every stage selector left on `auto` resolves to its demo plugin. |
+| `STT_BACKEND` | str | `auto` | — | restart† | Speech-to-text plugin. `auto` = Whisper when it loads (the demo plugin with `DEMO_MODE=true`). |
+| `MINER_BACKEND` | str | `auto` | — | restart† | Room-note miner plugin. `auto` = the LLM miner (the demo plugin with `DEMO_MODE=true`). |
+| `STORY_BACKEND` | str | `auto` | — | restart† | Story writer plugin. `auto` = the LLM writer (the canned writer with `DEMO_MODE=true`). |
+| `IMAGE_BACKEND` | str | `auto` | — | restart† | Panel image generator plugin. `auto` = the `FLUX_*` path: remote API when `FLUX_API_URL` is set, else local diffusers (the stub artist with `DEMO_MODE=true`). |
+
+With every selector on `auto` and `DEMO_MODE=false` — the defaults — the
+server behaves exactly as it did before these settings existed. The selectors
+are plain strings here; the names a given install accepts come from the plugin
+registry (built-ins plus installed entry points).
+
+**Plugin options.** A plugin's own options are passed with the convention
+`COMACK_PLUGIN_<NAME>_<KEY>`: `COMACK_PLUGIN_OPENAI_SIZE=1024x1024` hands
+`size=1024x1024` to the plugin named `openai`. These variables are not
+settings fields — they are never validated here and never reported as unknown.
+
+## Voice activity & audio buffering
+
+| Setting | Type | Default | Bounds | Restart | Meaning |
+|---|---|---|---|---|---|
+| `VAD_ENERGY_THRESHOLD` | float | `650.0` | ≥ 0 | restart† | Energy level above which an audio frame counts as speech (raise it in a noisy room). |
+| `VAD_SPEECH_PAD_SECONDS` | float | `0.8` | ≥ 0 | restart† | Seconds of trailing silence before a speech segment is closed. |
+| `MAX_BUFFERED_SPEECH_SECONDS` | float | `0` | ≥ 0 | restart† | Cap on speech held in memory between processing passes, in seconds; the oldest audio is dropped beyond it (`0` = unlimited). |
+
+## Rendering
+
+| Setting | Type | Default | Bounds | Restart | Meaning |
+|---|---|---|---|---|---|
+| `COLOR_BIN` | str enum | `eager` | `eager` / `lazy` | restart† | When the colour e-paper binary is built: `eager` = with every comic, `lazy` = on first request. |
+
+† These three groups are read when the pipeline is built, so restart the
+server after changing them. `PATCH /api/config` validates and persists them
+but does not yet flag them `restart_required`.
 
 ## Display (fixed hardware constants)
 
