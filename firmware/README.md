@@ -279,10 +279,11 @@ identity, and the Tailscale auth key.
    setup portal writes it (see "Provisioning a device" above); until then
    the namespace is simply empty.
 2. **Compile-time fallback.** With nothing stored — or the store unreadable —
-   the build's `secrets.rs` (networks, device identity, Tailscale key) and
-   `config.rs` constants (`localhost`, port 8000, `comack-display`) apply,
-   with a logged reason. Already-flashed devices therefore boot exactly as
-   before, and `secrets.rs` stays supported.
+   the build's `secrets.rs` (networks, device identity, Tailscale key, and
+   the server address when `SERVER_HOST` is set) and `config.rs` constants
+   (`comack-display`; `localhost`, port 8000 when `SERVER_HOST` is empty)
+   apply, with a logged reason. Already-flashed devices therefore boot
+   exactly as before, and `secrets.rs` stays supported.
 
 Both paths run through the same bounded type (`comack_core::domain`:
 `DeviceConfig`, at most 5 networks) and the same `DeviceConfigStore` port,
