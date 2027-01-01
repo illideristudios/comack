@@ -168,6 +168,21 @@ def test_setup_installs_with_uv_into_a_venv_that_has_no_pip(setup_tree, tmp_path
     assert "python -m pip install" not in calls
 
 
+def test_setup_skips_the_install_in_a_pipless_venv_that_already_has_comack(setup_tree, tmp_path):
+    """`pip show` cannot answer in a uv-made venv; asking it would reinstall on every run."""
+    log, installed = setup_tree / "calls.log", setup_tree / "installed"
+    venv_without_pip(setup_tree, log, installed)
+    uv_stub(tmp_path / "stubs", log, installed)
+    installed.touch()
+
+    result = run_setup(setup_tree, "--dev", "--no-systemd")
+
+    assert result.returncode == 0, result.stderr
+    assert "comack already installed" in result.stdout
+    assert "dev extra already installed" in result.stdout
+    assert "uv pip install" not in log.read_text(encoding="utf-8")
+
+
 def test_setup_with_neither_pip_nor_uv_says_how_to_fix_it(setup_tree):
     venv_without_pip(setup_tree, setup_tree / "calls.log", setup_tree / "installed")
 
@@ -505,6 +520,22 @@ def test_demo_url_follows_host_and_port_from_the_environment(demo_tree):
 
 def test_demo_url_for_a_bind_to_every_interface_is_one_a_browser_can_open(demo_tree):
     assert demo_url(run_demo(demo_tree, env={"HOST": "0.0.0.0"})) == "http://127.0.0.1:8000/"
+
+
+@pytest.mark.parametrize("host, shown", [("::", "[::1]"), ("::1", "[::1]"), ("fd7a::12", "[fd7a::12]")])
+def test_demo_url_for_an_ipv6_bind_is_one_a_browser_can_open(demo_tree, host, shown):
+    """The server binds `::` as IPv6 only, so 127.0.0.1 would not answer; and an IPv6
+    address in a URL goes in brackets."""
+    assert demo_url(run_demo(demo_tree, env={"HOST": host})) == f"http://{shown}:8000/"
+
+
+def test_demo_url_reads_quoted_values_as_the_server_does(demo_tree):
+    run_demo(demo_tree)
+    env_file = demo_tree / "data" / "demo" / "demo.env"
+    edited = env_file.read_text(encoding="utf-8").replace("HOST=127.0.0.1", 'HOST="192.0.2.7"')
+    env_file.write_text(edited.replace("PORT=8000", "PORT='8123'"), encoding="utf-8")
+
+    assert demo_url(run_demo(demo_tree)) == "http://192.0.2.7:8123/"
 
 
 def test_demo_installs_with_uv_into_a_venv_that_has_no_pip(demo_tree, tmp_path):

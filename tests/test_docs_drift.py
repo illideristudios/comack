@@ -196,6 +196,15 @@ def test_example_readme_and_guide_give_the_same_commands():
     assert command in read("examples/comack-plugin-example/README.md")
 
 
+@pytest.mark.parametrize("doc", ["docs/plugins.md", "examples/comack-plugin-example/README.md"])
+def test_plugin_walkthrough_says_how_to_see_the_plugin_where_comics_already_exist(doc):
+    """A first comic is drawn only on an empty data directory. After the README's demo has
+    run once, issue 1 keeps its old art and nothing new appears until a comic is asked for."""
+    text = " ".join(read(doc).split())
+    assert "New comic" in text and "POST /api/comics/generate" in text
+    assert '@app.post("/api/comics/generate")' in read("server/main.py")
+
+
 def test_demo_docs_say_where_the_settings_really_are():
     """demo.sh writes data/demo/demo.env; presets/ holds only the wizard's hardware profiles."""
     assert sorted(path.name for path in (ROOT / "presets").glob("*.env")) == [

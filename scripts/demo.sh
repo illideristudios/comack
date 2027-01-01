@@ -120,7 +120,7 @@ EOF
 demo_setting() {
     local value="${!1:-}"
     if [ -z "$value" ]; then
-        value="$(sed -n "s/^$1=//p" "$DEMO_ENV" | tail -n 1 | tr -d '[:space:]')"
+        value="$(sed -n "s/^$1=//p" "$DEMO_ENV" | tail -n 1 | tr -d "[:space:]\"'")"
     fi
     printf '%s' "${value:-$2}"
 }
@@ -131,7 +131,11 @@ demo_url() {
     host="$(demo_setting HOST "$DEMO_HOST")"
     port="${PORT_OVERRIDE:-$(demo_setting PORT "$DEMO_PORT")}"
     case "$host" in
-        0.0.0.0 | ::) host="127.0.0.1" ;;  # every interface: loopback is one of them
+        0.0.0.0) host="127.0.0.1" ;;  # every IPv4 interface: loopback is one of them
+        ::) host="::1" ;;             # every IPv6 interface; the bind is IPv6 only, so not 127.0.0.1
+    esac
+    case "$host" in
+        *:*) host="[$host]" ;;        # an IPv6 address in a URL goes in brackets
     esac
     printf 'http://%s:%s/' "$host" "$port"
 }

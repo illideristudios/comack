@@ -217,8 +217,8 @@ pip install -e examples/comack-plugin-example
 IMAGE_BACKEND=checkerboard DEMO_MODE=true python -m server
 ```
 
-`DEMO_MODE=true` fills the other three stages with their offline stand-ins, so this
-draws a comic of checkerboard panels with no LLM or GPU. `python -m server` reads the
+`DEMO_MODE=true` fills the other three stages with their offline stand-ins, so comics
+are drawn with checkerboard panels and no LLM or GPU. `python -m server` reads the
 checkout's `.env` and writes to its `data/`; to try the plugin without touching either,
 use the demo's own settings and data instead:
 
@@ -227,7 +227,11 @@ IMAGE_BACKEND=checkerboard ./scripts/demo.sh
 ```
 
 Check it took: `GET /api/plugins` lists `checkerboard` with source `entry_point` and the
-distribution `comack-plugin-example`, and `/api/comics/1/panel1.png` is a checkerboard.
+distribution `comack-plugin-example`. On an empty data directory the server draws issue
+#001 by itself a few seconds after it starts, and `/api/comics/1/panel1.png` is a
+checkerboard. Where comics already exist (you ran the demo before, say), nothing new is
+drawn at startup and the old issues keep their old art: press **New comic** on the
+dashboard (`POST /api/comics/generate`) and look at the newest issue.
 
 Listing plugins never imports them; only the selected plugin's module is loaded. Keep
 heavy imports (torch, a model SDK) inside `generate` or the constructor so that merely

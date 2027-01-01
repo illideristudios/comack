@@ -14,9 +14,11 @@ pip install -e examples/comack-plugin-example
 IMAGE_BACKEND=checkerboard DEMO_MODE=true python -m server
 ```
 
-`DEMO_MODE=true` runs the other three stages on their offline stand-ins, so a comic of
-checkerboard panels appears on the dashboard with no LLM or GPU. To confirm the plugin
-is the one drawing:
+`DEMO_MODE=true` runs the other three stages on their offline stand-ins, so comics are
+drawn with checkerboard panels and no LLM or GPU. On an empty data directory the first
+one appears on the dashboard a few seconds after the server starts; where comics already
+exist, press **New comic** (`POST /api/comics/generate`) to draw one. To confirm the
+plugin is the one drawing:
 
 ```bash
 curl -s localhost:8000/api/plugins     # image: "resolved": "checkerboard", source "entry_point"
