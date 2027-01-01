@@ -100,7 +100,10 @@ class CannedStoryWriter:
     room notes into the characters' mouths."""
 
     async def invent_arc(self, past_arcs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
-        bible = CANNED_BIBLES[len(past_arcs) % len(CANNED_BIBLES)]
+        # Follow on from the latest arc, not the count: the engine passes a capped window.
+        titles = [b["title"] for b in CANNED_BIBLES]
+        last = past_arcs[-1].get("title") if past_arcs else None
+        bible = CANNED_BIBLES[(titles.index(last) + 1) % len(titles) if last in titles else 0]
         return {**bible, "cast": list(bible["cast"])}
 
     async def write_script(self, brief: ScriptBrief) -> Mapping[str, Any]:

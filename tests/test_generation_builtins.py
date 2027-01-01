@@ -70,14 +70,16 @@ def test_openai_image_retries_then_raises_panel_art_failed():
     request = PanelRequest("a scene", (640, 400), art_style="woodcut", text_anchor="bottom")
     prompt = fg.panel_art_prompt("a scene", "woodcut", text_anchor="bottom")
     sleeps = []
-    with patch.object(fg.flux_generator, "_generate_via_api", side_effect=[RuntimeError("503"), "art"]) as api, \
+    with patch.object(fg.settings, "FLUX_API_URL", "http://image-api.test"), \
+         patch.object(fg.flux_generator, "_generate_via_api", side_effect=[RuntimeError("503"), "art"]) as api, \
          patch.object(fg.time, "sleep", sleeps.append):
         assert openai.generate(request) == "art"
     assert sleeps == [fg.RETRY_DELAYS_S[0]]
     api.assert_called_with(prompt, (640, 400))
 
     sleeps.clear()
-    with patch.object(fg.flux_generator, "_generate_via_api", side_effect=RuntimeError("503")) as api, \
+    with patch.object(fg.settings, "FLUX_API_URL", "http://image-api.test"), \
+         patch.object(fg.flux_generator, "_generate_via_api", side_effect=RuntimeError("503")) as api, \
          patch.object(fg.time, "sleep", sleeps.append), \
          patch.object(fg.flux_generator, "_generate_local_loop") as local:
         with pytest.raises(fg.PanelArtFailed):
@@ -85,6 +87,16 @@ def test_openai_image_retries_then_raises_panel_art_failed():
     assert sleeps == list(fg.RETRY_DELAYS_S) and api.call_count == len(fg.RETRY_DELAYS_S) + 1
     local.assert_not_called()  # remote-only: never touches the local stack
     assert openai.release() is None
+
+
+def test_openai_image_without_a_url_fails_at_once():
+    with patch.object(fg.settings, "FLUX_API_URL", ""), \
+         patch.object(fg.flux_generator, "_generate_via_api") as api, \
+         patch.object(fg.time, "sleep") as sleep:
+        with pytest.raises(fg.PanelArtFailed, match="FLUX_API_URL"):
+            image_plugins.create_openai(SETTINGS).generate(PanelRequest("a scene", (64, 64)))
+    api.assert_not_called()  # a missing URL is not transient: no attempts, no backoff
+    sleep.assert_not_called()
 
 
 def test_diffusers_image_returns_none_when_stack_missing():
@@ -187,11 +199,14 @@ def test_demo_miner_needs_no_llm_and_emits_tagged_rows():
 
 def test_demo_miner_default_second_pass_is_the_pos_scrambler_at_the_configured_rate():
     from server.privacy import pos_scrambler
-    miner = miner_plugins.create_demo(SimpleNamespace(POS_SCRAMBLE_RATE=0.5))
+    settings = SimpleNamespace(POS_SCRAMBLE_RATE=0.5)
+    miner = miner_plugins.create_demo(settings)
     with patch.object(pos_scrambler, "scramble_text", side_effect=lambda text, rate: f"{text}@{rate}") as scramble:
         rows = asyncio.run(miner.mine("Hello there."))
-    scramble.assert_called_once_with("Hello there.", 0.5)
-    assert rows == ["[DEADPAN • MEDIUM] Hello there.@0.5"]
+        scramble.assert_called_once_with("Hello there.", 0.5)
+        assert rows == ["[DEADPAN • MEDIUM] Hello there.@0.5"]
+        settings.POS_SCRAMBLE_RATE = 0.9  # changed while running (/api/config): the next call follows it
+        assert asyncio.run(miner.mine("Hello there.")) == ["[DEADPAN • MEDIUM] Hello there.@0.9"]
 
 
 def test_llm_miner_delegates_to_thematic_miner_at_call_time():
@@ -257,6 +272,16 @@ def test_canned_story_writer_returns_complete_bible_and_layout_valid_script():
                 assert panel["panel_number"] == number
                 assert panel["scene_description"].startswith("ink wash")
                 assert fg.normalize_text_anchor(panel["text_anchor"]) == panel["text_anchor"]
+
+
+def test_canned_story_writer_never_repeats_the_latest_series_given_a_capped_window():
+    writer = story_plugins.create_canned(SETTINGS)
+    arcs = []
+    for _ in range(30):  # the engine passes only the device's last 12 arcs, oldest first
+        bible = asyncio.run(writer.invent_arc(arcs[-12:]))
+        assert not arcs or bible["title"] != arcs[-1]["title"]
+        arcs.append(bible)
+    assert len({a["title"] for a in arcs}) == len(story_plugins.CANNED_BIBLES)
 
 
 def test_canned_story_writer_copes_with_an_arc_without_metadata():

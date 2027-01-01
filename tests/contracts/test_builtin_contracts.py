@@ -45,6 +45,7 @@ def offline():
             (transcriber, "_get_whisper_model", lambda: None),
             (llm, "complete_json", AsyncMock(side_effect=llm_reply)),
             (thematic_miner, "scramble_text", lambda text, rate: text),
+            (fg.settings, "FLUX_API_URL", "http://image-api.test"),
             (fg.flux_generator, "_generate_via_api", lambda prompt, size: Image.new("RGB", size)),
             (fg, "_load_flux_pipeline", lambda: (_ for _ in ()).throw(fg.FluxUnavailable("no torch"))),
             (fg, "release_pipeline", lambda: None),

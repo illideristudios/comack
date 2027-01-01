@@ -34,9 +34,11 @@ class DemoMiner:
                 for s in twice if s and s.strip()]
 
 
-def _pos_scramble(rate: float) -> Callable[[str], str]:
+def _pos_scramble(settings: Any) -> Callable[[str], str]:
+    """The core scrambler at POS_SCRAMBLE_RATE, read per call: settings change while running."""
     def scramble(text: str) -> str:
         from server.privacy import pos_scrambler
+        rate = float(getattr(settings, "POS_SCRAMBLE_RATE", DEFAULT_SCRAMBLE_RATE))
         return pos_scrambler.scramble_text(text, rate)
     return scramble
 
@@ -46,5 +48,4 @@ def create_llm(settings: Any, **options: Any) -> LLMMiner:
 
 
 def create_demo(settings: Any, scramble: Callable[[str], str] | None = None, **options: Any) -> DemoMiner:
-    rate = float(getattr(settings, "POS_SCRAMBLE_RATE", DEFAULT_SCRAMBLE_RATE))
-    return DemoMiner(scramble or _pos_scramble(rate))
+    return DemoMiner(scramble or _pos_scramble(settings))

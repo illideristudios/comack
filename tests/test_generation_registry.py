@@ -74,6 +74,19 @@ def test_entry_point_plugin_is_discovered(monkeypatch, third_party):
     assert registry.create("image", "acme", settings, quality="hd") == ("acme", settings, {"quality": "hd"})
 
 
+def test_entry_point_names_are_lowercased_so_a_listed_plugin_can_be_selected(monkeypatch, third_party):
+    from types import SimpleNamespace
+
+    from server.generation import composition
+    ep = EntryPoint(name="Acme", value="acme_plugin:create", group="comack.image_generators")
+    shadow = EntryPoint(name="Stub", value="acme_plugin:create", group="comack.image_generators")
+    monkeypatch.setattr(registry, "entry_points", fake_entry_points(ep, shadow))
+    assert registry.names("image") == ["acme", "auto", "diffusers", "openai", "stub"]
+    # selectors are lowercased, so the listed name is the one a selector resolves to
+    name = composition.resolve_name("image", SimpleNamespace(IMAGE_BACKEND="Acme"))
+    assert name == "acme" and registry.load("image", name) is third_party.create
+
+
 def test_only_the_selected_plugin_is_imported(monkeypatch, third_party):
     good = EntryPoint(name="acme", value="acme_plugin:create", group="comack.stt")
     broken = EntryPoint(name="broken", value="comack_no_such_module_xyz:create", group="comack.stt")

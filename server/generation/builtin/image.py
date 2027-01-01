@@ -42,6 +42,8 @@ class OpenAIImageGenerator:
 
     def generate(self, request: PanelRequest) -> Image | None:
         fg = _flux()
+        if not fg.settings.FLUX_API_URL:  # not transient: retrying for minutes cannot help
+            raise fg.PanelArtFailed("IMAGE_BACKEND=openai needs FLUX_API_URL, which is not set")
         prompt = fg.panel_art_prompt(request.scene_description, request.art_style,
                                      text_anchor=request.text_anchor)
         for attempt, delay in enumerate((*fg.RETRY_DELAYS_S, None), 1):

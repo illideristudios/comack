@@ -55,7 +55,8 @@ class StoryWriter(Protocol):
 
     async def invent_arc(self, past_arcs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
         """A new series bible (title, genre, premise, tone, art_style, optional cast) unlike
-        the past arcs, or None when the writer produced nothing (the next cycle retries)."""
+        the past arcs (oldest first), or None when the writer produced nothing (the next
+        cycle retries)."""
         ...
 
     async def write_script(self, brief: ScriptBrief) -> Mapping[str, Any] | None:

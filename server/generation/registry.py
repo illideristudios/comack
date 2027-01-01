@@ -58,14 +58,16 @@ def _group(stage: str) -> str:
 
 
 def _third_party(stage: str) -> dict:
-    """name -> EntryPoint for the stage. A plugin named like a built-in is ignored, loudly."""
+    """name -> EntryPoint for the stage. Names are lowercased, as selectors are, so any
+    plugin that is listed can be selected. A plugin named like a built-in is ignored, loudly."""
     found = {}
     for ep in entry_points(group=_group(stage)):
-        if ep.name in BUILTINS[stage]:
+        name = ep.name.lower()
+        if name in BUILTINS[stage]:
             logger.warning("Ignoring %s plugin %r from entry point %s: it would shadow the "
                            "built-in of that name; the built-in is used.", stage, ep.name, ep.value)
             continue
-        found.setdefault(ep.name, ep)
+        found.setdefault(name, ep)
     return found
 
 
@@ -76,9 +78,9 @@ def _own_version() -> str | None:
         return None
 
 
-def _describe(ep) -> dict:
+def _describe(name: str, ep) -> dict:
     dist = getattr(ep, "dist", None)
-    return {"name": ep.name, "source": "entry_point",
+    return {"name": name, "source": "entry_point",
             "dist": getattr(dist, "name", None), "version": getattr(dist, "version", None)}
 
 
@@ -89,7 +91,7 @@ def available(stage: str) -> list[dict]:
     own = _own_version()
     infos = [{"name": name, "source": "builtin", "dist": _DIST, "version": own}
              for name in BUILTINS[stage]]
-    infos += [_describe(ep) for ep in third_party.values()]
+    infos += [_describe(name, ep) for name, ep in third_party.items()]
     return sorted(infos, key=lambda info: info["name"])
 
 
