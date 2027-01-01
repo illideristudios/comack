@@ -12,8 +12,8 @@ use super::ports::{
     ButtonInput, Clock, ComicSource, ComicTrigger, FrameDisplay, PressFeedback, PressReporter,
 };
 use crate::domain::{
-    black_pixel_count, Button, ButtonPanel, Direction, Frame, Instant, Issue, LedDwell, Navigator,
-    FRAME_PIXELS,
+    black_pixel_count, Backoff, Button, ButtonPanel, Direction, Frame, Instant, Issue, LedDwell,
+    Navigator, FRAME_PIXELS,
 };
 
 /// Timing of the viewer loop.
@@ -22,6 +22,11 @@ pub struct ViewerConfig {
     /// How often to ask the server for the latest issue. The server only
     /// reveals a comic once the room goes quiet, so polling is cheap enough.
     pub poll_interval: Duration,
+    /// While the server cannot be reached, each failed poll doubles the wait
+    /// before the next, from [`ViewerConfig::poll_interval`] up to this
+    /// long. A successful poll returns to the normal cadence, and any button
+    /// press brings the next poll back within one normal interval.
+    pub poll_backoff_max: Duration,
     /// After a trigger press whose poll finds nothing new, re-poll this
     /// often while the server generates. The catch-up ends once the new
     /// issue appears or one cycle past [`ViewerConfig::poll_interval`]
@@ -39,12 +44,22 @@ impl Default for ViewerConfig {
     fn default() -> Self {
         Self {
             poll_interval: Duration::from_secs(10),
+            poll_backoff_max: Duration::from_secs(120),
             trigger_repoll_delay: Duration::from_secs(2),
             browse_timeout: Duration::from_secs(60),
             led_press_dwell: Duration::from_millis(150),
             tick: Duration::from_millis(50),
         }
     }
+}
+
+/// What one poll achieved.
+#[derive(Clone, Copy)]
+struct PollOutcome {
+    /// The server answered the latest-issue request.
+    reached_server: bool,
+    /// A new frame reached the screen.
+    refreshed: bool,
 }
 
 /// The comic viewer. Call [`ComicViewer::tick`] in a loop.
@@ -60,6 +75,9 @@ pub struct ComicViewer<'f, S, D, B, C, R, F> {
     panel: ButtonPanel,
     led: LedDwell,
     next_poll: Instant,
+    /// Wait after a poll that could not reach the server; grows while the
+    /// outage lasts.
+    poll_backoff: Backoff,
     /// Deadline of a trigger's catch-up window, while the short trigger
     /// cadence keeps polling for a comic that is still generating.
     catchup_until: Option<Instant>,
@@ -100,6 +118,7 @@ where
             panel: ButtonPanel::default(),
             led: LedDwell::default(),
             next_poll: Instant::ZERO,
+            poll_backoff: Backoff::new(config.poll_interval, config.poll_backoff_max),
             catchup_until: None,
             config,
         }
@@ -109,8 +128,8 @@ where
     pub fn tick(&mut self) -> Duration {
         let now = self.clock.now();
         if now >= self.next_poll {
-            let refreshed = self.poll(now);
-            self.schedule_next_poll(now, refreshed);
+            let outcome = self.poll(now);
+            self.schedule_next_poll(now, outcome);
         }
 
         let presses = self.panel.update(self.buttons.levels());
@@ -138,14 +157,20 @@ where
         &self.display
     }
 
-    /// Poll the server and refresh the screen if it is out of date; `true`
-    /// when a refresh reached the screen.
-    fn poll(&mut self, now: Instant) -> bool {
-        match self.comics.latest_issue() {
-            Ok(Some(latest)) => self.navigator.report_latest(latest),
-            Ok(None) => {}
-            Err(e) => warn!("Could not fetch the latest issue: {e:?}"),
-        }
+    /// Poll the server and refresh the screen if it is out of date.
+    fn poll(&mut self, now: Instant) -> PollOutcome {
+        let reached_server = match self.comics.latest_issue() {
+            Ok(latest) => {
+                if let Some(latest) = latest {
+                    self.navigator.report_latest(latest);
+                }
+                true
+            }
+            Err(e) => {
+                warn!("Could not fetch the latest issue: {e:?}");
+                false
+            }
+        };
         let mut refreshed = false;
         if let Some(issue) = self.navigator.pending_refresh(now) {
             if self.show(issue) {
@@ -153,20 +178,30 @@ where
                 refreshed = true;
             }
         }
-        refreshed
+        PollOutcome {
+            reached_server,
+            refreshed,
+        }
     }
 
-    /// Schedule the next poll after one ran. A poll that refreshed the
-    /// screen — and any poll once the trigger catch-up window has closed —
-    /// returns to the normal cadence; inside the window, a poll that found
-    /// nothing new stays on the short trigger cadence.
-    fn schedule_next_poll(&mut self, now: Instant, refreshed: bool) {
-        if refreshed || !self.catchup_active(now) {
-            self.catchup_until = None;
-            self.next_poll = now + self.config.poll_interval;
+    /// Schedule the next poll after one ran. A poll that could not reach
+    /// the server backs off. Otherwise a poll that refreshed the screen —
+    /// and any poll once the trigger catch-up window has closed — returns
+    /// to the normal cadence; inside the window, a poll that found nothing
+    /// new stays on the short trigger cadence.
+    fn schedule_next_poll(&mut self, now: Instant, outcome: PollOutcome) {
+        let delay = if outcome.reached_server {
+            self.poll_backoff.reset();
+            if outcome.refreshed || !self.catchup_active(now) {
+                self.catchup_until = None;
+                self.config.poll_interval
+            } else {
+                self.config.trigger_repoll_delay
+            }
         } else {
-            self.next_poll = now + self.config.trigger_repoll_delay;
-        }
+            self.poll_backoff.next_delay()
+        };
+        self.next_poll = now + delay;
     }
 
     /// Whether a trigger is still waiting for its comic inside the catch-up
@@ -177,9 +212,13 @@ where
 
     /// Report a dispatched press before the viewer acts on it, so the
     /// press is visible as observed rather than after the refresh. The LED
-    /// comes on with it and goes out when the dwell elapses.
+    /// comes on with it and goes out when the dwell elapses. Someone is at
+    /// the device, so a poll pushed far out by an outage is brought back
+    /// within one normal interval.
     fn on_press(&mut self, button: Button, now: Instant) {
         self.reporter.report(button);
+        self.poll_backoff.reset();
+        self.next_poll = self.next_poll.min(now + self.config.poll_interval);
         if self.led.press(now, self.config.led_press_dwell) {
             self.feedback.set_led(self.led.is_on());
         }
@@ -196,8 +235,8 @@ where
         // refresh stands between the press and that page.
         self.navigator.end_browse();
         let now = self.clock.now();
-        let revealed = self.poll(now);
-        if !revealed {
+        let outcome = self.poll(now);
+        if !outcome.refreshed {
             // Nothing new yet — the server is generating. Keep the short
             // trigger cadence until the new issue appears or the catch-up
             // window (one trigger cycle past the normal poll interval)
@@ -205,7 +244,7 @@ where
             self.catchup_until =
                 Some(now + self.config.poll_interval + self.config.trigger_repoll_delay);
         }
-        self.schedule_next_poll(now, revealed);
+        self.schedule_next_poll(now, outcome);
     }
 
     fn on_navigate(&mut self, direction: Direction) {
@@ -527,6 +566,84 @@ mod tests {
         h.clock.advance(Duration::from_secs(10));
         viewer.tick();
         assert_eq!(h.shown(), [4]);
+    }
+
+    /// Advance the clock one second at a time, ticking each second, and
+    /// return the seconds (from the start of the walk) at which a poll ran.
+    fn poll_times(
+        h: &Harness,
+        viewer: &mut ComicViewer<'_, Comics, Screen, Buttons, FakeClock, Reporter, Led>,
+        seconds: u64,
+    ) -> Vec<u64> {
+        let mut times = Vec::new();
+        for second in 1..=seconds {
+            let before = h.server().polls;
+            h.clock.advance(Duration::from_secs(1));
+            viewer.tick();
+            if h.server().polls > before {
+                times.push(second);
+            }
+        }
+        times
+    }
+
+    #[test]
+    fn a_lasting_outage_stretches_the_poll_interval_up_to_the_cap() {
+        let h = Harness::new(Some(4));
+        let mut buf = frame();
+        let mut viewer = h.viewer(&mut buf);
+        h.server().offline = true;
+        viewer.tick(); // the first poll, at 0 s, fails
+        assert_eq!(
+            poll_times(&h, &mut viewer, 400),
+            [10, 30, 70, 150, 270, 390],
+            "waits of 10, 20, 40, 80 s, then the 120 s cap"
+        );
+    }
+
+    #[test]
+    fn a_successful_poll_restores_the_normal_cadence() {
+        let h = Harness::new(Some(4));
+        let mut buf = frame();
+        let mut viewer = h.viewer(&mut buf);
+        h.server().offline = true;
+        viewer.tick();
+        assert_eq!(poll_times(&h, &mut viewer, 30), [10, 30]);
+        h.server().offline = false;
+        // The poll at 70 s succeeds; polling is back to every 10 s, and a
+        // later failure starts from the short wait again.
+        assert_eq!(poll_times(&h, &mut viewer, 60), [40, 50, 60]);
+        assert_eq!(h.shown(), [4]);
+        h.server().offline = true;
+        assert_eq!(poll_times(&h, &mut viewer, 40), [10, 20, 40]);
+    }
+
+    #[test]
+    fn a_press_during_an_outage_brings_the_next_poll_forward() {
+        let h = Harness::new(Some(4));
+        let mut buf = frame();
+        let mut viewer = h.viewer(&mut buf);
+        h.server().offline = true;
+        viewer.tick();
+        assert_eq!(poll_times(&h, &mut viewer, 71), [10, 30, 70]);
+        // The next poll is 80 s away. Someone is at the device: look again
+        // within one normal poll interval.
+        h.server().offline = false;
+        h.buttons.tap(BACK);
+        assert_eq!(poll_times(&h, &mut viewer, 30), [11, 21]);
+        assert_eq!(h.shown(), [4]);
+    }
+
+    #[test]
+    fn a_press_never_postpones_a_poll_that_is_already_due_sooner() {
+        let h = Harness::new(Some(4));
+        let mut buf = frame();
+        let mut viewer = h.viewer(&mut buf);
+        viewer.tick();
+        h.clock.advance(Duration::from_secs(6));
+        h.buttons.tap(BACK);
+        viewer.tick();
+        assert_eq!(poll_times(&h, &mut viewer, 10), [4]);
     }
 
     #[test]

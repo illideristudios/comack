@@ -69,7 +69,11 @@ pub fn supervise_networks(
             "no Wi-Fi networks configured (device config store and secrets.rs both empty)"
         );
     };
-    wifi.set_configuration(&client_config(rotation.current(), AuthMethod::WPA2WPA3Personal, None)?)?;
+    wifi.set_configuration(&client_config(
+        rotation.current(),
+        AuthMethod::WPA2WPA3Personal,
+        None,
+    )?)?;
     wifi.start()?;
     // SAFETY: Wi-Fi is initialised and started.
     esp!(unsafe { esp_wifi_set_ps(ps_type(power_save)) })?;
@@ -202,10 +206,7 @@ fn try_join(
 
 /// Prefer a 2.4 GHz BSSID for `ssid` (channel 1–14). Band-steering APs often
 /// advertise the same name on 5 GHz; the ESP32-S3 cannot join that radio.
-fn pick_2ghz_ap(
-    wifi: &mut BlockingWifi<EspWifi<'static>>,
-    ssid: &str,
-) -> Option<ApTarget> {
+fn pick_2ghz_ap(wifi: &mut BlockingWifi<EspWifi<'static>>, ssid: &str) -> Option<ApTarget> {
     let aps = match wifi.scan() {
         Ok(aps) => aps,
         Err(e) => {
@@ -244,7 +245,10 @@ fn pick_2ghz_ap(
             ssid
         );
     } else {
-        warn!("Scan: '{}' not seen (out of range, hidden, or wrong name)", ssid);
+        warn!(
+            "Scan: '{}' not seen (out of range, hidden, or wrong name)",
+            ssid
+        );
     }
     None
 }

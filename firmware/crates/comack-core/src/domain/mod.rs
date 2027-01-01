@@ -1,6 +1,7 @@
 //! Entities and pure business rules. Nothing here performs I/O.
 
 pub mod audio;
+pub mod backoff;
 pub mod buttons;
 pub mod chord_guard;
 pub mod device_config;
@@ -15,6 +16,7 @@ pub mod time;
 pub mod wifi;
 
 pub use audio::{PeakMeter, StreamReport, StreamStats};
+pub use backoff::Backoff;
 pub use buttons::{Button, ButtonLevels, ButtonPanel, EdgeDetector, Presses};
 pub use chord_guard::{ChordGuard, CHORD_GRACE};
 pub use device_config::{

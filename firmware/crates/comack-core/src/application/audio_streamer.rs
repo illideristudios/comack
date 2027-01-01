@@ -5,15 +5,18 @@ use core::time::Duration;
 use log::{info, warn};
 
 use super::ports::{AudioSession, AudioSource, AudioUplink};
-use crate::domain::StreamStats;
+use crate::domain::{Backoff, StreamStats};
 
 /// Timing of the streaming loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamerConfig {
     /// Pause between chunks; the microphone read itself paces the loop.
     pub idle_delay: Duration,
-    /// Wait this long after a failed connection attempt.
+    /// Wait this long after a failed connection attempt; each further
+    /// failure in a row doubles the wait.
     pub reconnect_delay: Duration,
+    /// The longest wait between connection attempts, however many failed.
+    pub reconnect_max: Duration,
     /// Log a progress report every this many chunks.
     pub report_every: u32,
 }
@@ -23,6 +26,7 @@ impl Default for StreamerConfig {
         Self {
             idle_delay: Duration::from_millis(10),
             reconnect_delay: Duration::from_secs(2),
+            reconnect_max: Duration::from_secs(60),
             report_every: 50,
         }
     }
@@ -33,6 +37,10 @@ pub struct AudioStreamer<'b, M, U: AudioUplink> {
     microphone: M,
     uplink: U,
     session: Option<U::Session>,
+    /// Whether the current session has delivered a chunk yet.
+    session_delivered: bool,
+    /// Grows while attempts keep failing; reset by a delivered chunk.
+    reconnect: Backoff,
     buffer: &'b mut [i16],
     stats: StreamStats,
     config: StreamerConfig,
@@ -49,6 +57,8 @@ where
             microphone,
             uplink,
             session: None,
+            session_delivered: false,
+            reconnect: Backoff::new(config.reconnect_delay, config.reconnect_max),
             buffer,
             stats: StreamStats::new(config.report_every),
             config,
@@ -56,17 +66,24 @@ where
     }
 
     /// Run one step; returns how long to wait before the next.
+    ///
+    /// An attempt fails when the connection cannot be opened, or when it
+    /// opens but drops before delivering a chunk. Failed attempts wait
+    /// [`StreamerConfig::reconnect_delay`], doubling up to
+    /// [`StreamerConfig::reconnect_max`]; a session that was streaming when
+    /// it dropped reconnects straight away.
     pub fn tick(&mut self) -> Duration {
         let session = match &mut self.session {
             Some(session) => session,
             None => match self.uplink.open() {
                 Ok(session) => {
                     info!("Audio stream connected.");
+                    self.session_delivered = false;
                     self.session.insert(session)
                 }
                 Err(e) => {
                     warn!("Audio stream connection failed: {e:?}");
-                    return self.config.reconnect_delay;
+                    return self.reconnect.next_delay();
                 }
             },
         };
@@ -83,6 +100,8 @@ where
         self.stats.observe(samples);
         match session.send(samples) {
             Ok(()) => {
+                self.session_delivered = true;
+                self.reconnect.reset();
                 if let Some(report) = self.stats.record_sent() {
                     info!(
                         "Audio: {} chunks sent, peak={}",
@@ -93,6 +112,9 @@ where
             Err(e) => {
                 warn!("Audio stream dropped ({e:?}); reconnecting.");
                 self.session = None;
+                if !self.session_delivered {
+                    return self.reconnect.next_delay();
+                }
             }
         }
         self.config.idle_delay
@@ -224,10 +246,65 @@ mod tests {
         let mut buf = [0i16; 2];
         let mut streamer = AudioStreamer::new(mic(&[&[9, 9]]), uplink.clone(), &mut buf, config());
         assert_eq!(streamer.tick(), Duration::from_secs(2));
-        assert_eq!(streamer.tick(), Duration::from_secs(2));
+        assert_eq!(streamer.tick(), Duration::from_secs(4));
         assert!(!streamer.is_connected());
         assert_eq!(streamer.tick(), Duration::from_millis(10));
         assert_eq!(uplink.0.borrow().received, [(1, std::vec![9, 9])]);
+    }
+
+    #[test]
+    fn reconnect_delay_doubles_up_to_the_cap() {
+        let uplink = Uplink::default();
+        uplink.0.borrow_mut().open_results.extend([false; 7]);
+        let mut buf = [0i16; 2];
+        let mut streamer = AudioStreamer::new(mic(&[]), uplink, &mut buf, config());
+        let delays: Vec<u64> = (0..7).map(|_| streamer.tick().as_secs()).collect();
+        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60]);
+    }
+
+    #[test]
+    fn a_delivered_chunk_resets_the_reconnect_delay() {
+        let uplink = Uplink::default();
+        uplink
+            .0
+            .borrow_mut()
+            .open_results
+            .extend([false, false, true, false]);
+        uplink.0.borrow_mut().fail_send_at = Some(1);
+        let mut buf = [0i16; 1];
+        let mut streamer =
+            AudioStreamer::new(mic(&[&[1], &[2]]), uplink.clone(), &mut buf, config());
+        assert_eq!(streamer.tick(), Duration::from_secs(2));
+        assert_eq!(streamer.tick(), Duration::from_secs(4));
+        assert_eq!(streamer.tick(), Duration::from_millis(10), "chunk 1 sent");
+        assert_eq!(
+            streamer.tick(),
+            Duration::from_millis(10),
+            "a session that was streaming reconnects straight away"
+        );
+        assert!(!streamer.is_connected());
+        assert_eq!(
+            streamer.tick(),
+            Duration::from_secs(2),
+            "the delay starts over after a delivery"
+        );
+    }
+
+    #[test]
+    fn a_session_that_dies_before_delivering_counts_as_a_failed_attempt() {
+        // The server accepts the connection, then drops it on the first
+        // chunk, every time: without a delay this would spin.
+        let uplink = Uplink::default();
+        let mut buf = [0i16; 1];
+        let mut streamer =
+            AudioStreamer::new(mic(&[&[1], &[2], &[3]]), uplink.clone(), &mut buf, config());
+        uplink.0.borrow_mut().fail_send_at = Some(0);
+        assert_eq!(streamer.tick(), Duration::from_secs(2));
+        assert!(!streamer.is_connected());
+        uplink.0.borrow_mut().fail_send_at = Some(1);
+        assert_eq!(streamer.tick(), Duration::from_secs(4));
+        assert_eq!(streamer.tick(), Duration::from_millis(10));
+        assert_eq!(uplink.0.borrow().received, [(3, std::vec![3])]);
     }
 
     #[test]
