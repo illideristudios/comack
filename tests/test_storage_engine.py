@@ -14,7 +14,7 @@ def db(monkeypatch, tmp_path):
     return st.Database()
 
 
-def test_connection_is_closed_after_integrity_error(db, monkeypatch):
+def test_no_connection_is_left_open_after_integrity_error_and_close(db, monkeypatch):
     opened = []
     real_connect = sqlite3.connect
 
@@ -27,12 +27,14 @@ def test_connection_is_closed_after_integrity_error(db, monkeypatch):
     db.create_device("kitchen", "Kitchen", "hash")
     with pytest.raises(sqlite3.IntegrityError):
         db.create_device("kitchen", "Again", "hash")
+    assert db.get_device("kitchen")["name"] == "Kitchen"  # the failed insert rolled back
 
-    assert len(opened) == 2
+    db.close()
+
+    assert len(opened) == 1  # reused, not one per call
     for conn in opened:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             conn.execute("SELECT 1")
-    assert db.get_device("kitchen")["name"] == "Kitchen"  # the failed insert rolled back
 
 
 def test_journal_mode_is_wal_and_busy_timeout_set(db, monkeypatch):
