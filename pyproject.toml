@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "comack"
-version = "0.1.0"
+version = "0.1.1"
 description = "Room audio in, surreal comics out: a privacy-first e-paper comic appliance."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,7 +24,7 @@ dependencies = [
     "uvicorn[standard]>=0.28.0",
     "websockets>=12.0",
     "pillow>=10.0.0",
-    "numpy>=1.24.0",
+    "numpy>=2.0.0",
     "pydantic>=2.5.0",
     "pydantic-settings>=2.4.0,<3.0.0",
     "httpx>=0.27.0",
@@ -33,6 +33,10 @@ dependencies = [
     # nltk: POS tagger + Brown corpus for the privacy scrambler
     "nltk>=3.9",
 ]
+
+[project.scripts]
+# `comack` is `python -m server`: it binds the HOST / PORT settings.
+comack = "server.__main__:main"
 
 [project.optional-dependencies]
 # Local Whisper + FLUX/diffusers inference on the server host itself.

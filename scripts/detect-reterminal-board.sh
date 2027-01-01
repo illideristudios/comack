@@ -128,7 +128,7 @@ read_mac() {
   fi
   require_espflash
   local info mac
-  info=$(espflash board-info "${espflash_args[@]}" 2>&1) || die "espflash board-info failed — is the device plugged in?"
+  info=$(espflash board-info ${espflash_args[@]+"${espflash_args[@]}"} 2>&1) || die "espflash board-info failed — is the device plugged in?"
   mac=$(printf '%s\n' "$info" | sed -n 's/^MAC address:[[:space:]]*//p' | head -1)
   [ -n "$mac" ] || die "could not parse MAC from espflash board-info"
   normalize_mac "$mac" || die "unrecognised MAC from board-info: $mac"
@@ -140,7 +140,7 @@ sniff_boot_log() {
   local out pid
   out=$(mktemp)
   # monitor resets the chip on connect and streams the UART.
-  espflash monitor "${espflash_args[@]}" >"$out" 2>&1 &
+  espflash monitor ${espflash_args[@]+"${espflash_args[@]}"} >"$out" 2>&1 &
   pid=$!
   sleep 5
   kill "$pid" 2>/dev/null || true
@@ -156,7 +156,7 @@ scan_flash_marker() {
   tmp=$(mktemp)
   for i in $(seq 0 $((MAX_CHUNKS - 1))); do
     offset=$((FACTORY_OFFSET + i * CHUNK_SIZE))
-    if ! espflash read-flash "${espflash_args[@]}" --baud 115200 \
+    if ! espflash read-flash ${espflash_args[@]+"${espflash_args[@]}"} --baud 115200 \
         "$offset" "$CHUNK_SIZE" "$tmp" >/dev/null 2>&1; then
       continue
     fi
@@ -199,6 +199,15 @@ if [ "$SELF_TEST" -eq 1 ]; then
   cache_put "ac:27:6e:a6:a2:40" "e1001"
   expect e1001 cache_get "ac:27:6e:a6:a2:40"
   rm -f "$CACHE_FILE"
+  # No --serial-port leaves espflash_args empty, which bash 3.2 (stock macOS)
+  # treats as an unbound variable under `set -u` unless expanded with ${arr[@]+…}.
+  stub_dir=$(mktemp -d)
+  printf '#!/bin/sh\necho "MAC address: AC:27:6E:A6:A2:40"\n' > "$stub_dir/espflash"
+  chmod +x "$stub_dir/espflash"
+  espflash_args=()
+  MAC_OVERRIDE=""
+  PATH="$stub_dir:$PATH" expect "ac:27:6e:a6:a2:40" read_mac
+  rm -rf "$stub_dir"
   [ "$fail" -eq 0 ] || die "self-test failed"
   echo "self-test ok" >&2
   exit 0

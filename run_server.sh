@@ -1,12 +1,38 @@
 #!/usr/bin/env bash
-set -e
+# Run the Comack server in the foreground from this checkout's venv.
+# The bind address and port come from the HOST / PORT settings (.env).
+set -euo pipefail
 
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$DIR"
+usage() {
+    cat <<'EOF'
+Usage: ./run_server.sh [--dev]
 
-echo "=== Starting Comack Server ==="
-if [ -d ".venv" ]; then
-    source .venv/bin/activate
+  --dev        restart on code changes (uvicorn --reload); development only
+  -h, --help   show this help
+EOF
+}
+
+server_args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dev) server_args+=(--reload) ;;
+        -h | --help) usage; exit 0 ;;
+        *)
+            echo "error: unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+if [ ! -x ".venv/bin/python" ]; then
+    echo "error: no virtual environment here (.venv/bin/python is missing)." >&2
+    echo "       Run ./scripts/setup.sh first, or ./scripts/demo.sh to just try it." >&2
+    exit 1
 fi
 
-exec uvicorn server.main:app --host 0.0.0.0 --port 8000 --reload
+echo "=== Starting Comack Server ==="
+exec .venv/bin/python -m server ${server_args[@]+"${server_args[@]}"}
