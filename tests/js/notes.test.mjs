@@ -95,12 +95,12 @@ test('withBusy ignores a second click while busy', async () => {
   assert.equal(calls, 1);
 });
 
-test('withBusy restores the button and reports the failure instead of throwing', async () => {
-  const button = fakeButton();
+test('withBusy restores the button and reports which action failed instead of throwing', async () => {
+  const button = fakeButton('\n  New comic\n');
   const seen = [];
   await withBusy(button, () => { throw new ApiError(500, { detail: 'LLM unreachable' }); },
-    { onError: (e) => seen.push(errorText(e)) });
-  assert.deepEqual(seen, ['LLM unreachable']);
+    { busyLabel: 'Working\u2026', onError: (e, action) => seen.push(`${action}: ${errorText(e)}`) });
+  assert.deepEqual(seen, ['New comic: LLM unreachable']);
   assert.equal(button.disabled, false);
   assert.ok(!('aria-busy' in button.attrs));
 });

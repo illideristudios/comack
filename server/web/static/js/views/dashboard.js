@@ -41,12 +41,15 @@ function notify(text, kind = 'error') {
   setTimeout(() => notice.remove(), NOTICE_DWELL_MS);
 }
 
+const reportFailure = (e, action) => notify(`${action} failed \u2014 ${errorText(e)}`);
+
 /**
  * Runs `fn` with `button` disabled and aria-busy, so a slow action (a comic
  * takes minutes) cannot be double-fired and does not look dead. Failures go
- * to `onError` rather than escaping as an unhandled rejection.
+ * to `onError(error, action)` rather than escaping as an unhandled rejection;
+ * `action` is the button's own label, so the notice says what failed.
  */
-export async function withBusy(button, fn, { busyLabel, onError = (e) => notify(errorText(e)) } = {}) {
+export async function withBusy(button, fn, { busyLabel, onError = reportFailure } = {}) {
   if (button.disabled) return undefined;
   const label = button.textContent;
   button.disabled = true;
@@ -56,7 +59,7 @@ export async function withBusy(button, fn, { busyLabel, onError = (e) => notify(
   try {
     return await fn();
   } catch (e) {
-    onError(e);
+    onError(e, label.trim());
     return undefined;
   } finally {
     button.disabled = false;
