@@ -16,8 +16,11 @@ from server import llm
 from server import main as main_module
 from server.config import settings
 from server.generation import runtime
+from server.generation.builtin.image import create_openai
 from server.generation.composition import Stages
+from server.generation.ports import PanelRequest
 from server.pipelines import PipelineRegistry
+from server.render import flux_generator as flux_module
 from server.render.comic_compositor import ComicCompositor
 
 LONG_AGO = time.time() - 30 * 24 * 3600
@@ -95,6 +98,13 @@ def test_no_script_is_written_for_an_image_stage_that_cannot_draw(backend, reaso
     with pytest.raises(Exception, match=reason):
         asyncio.run(main_module.run_comic_generation_cycle())
     assert scripts_bought == []
+
+
+def test_openai_without_a_url_refuses_a_panel_without_retrying(monkeypatch):
+    """A saved issue is redrawn without the check before a script, so drawing asks as well."""
+    monkeypatch.setattr(flux_module, "RETRY_DELAYS_S", ())
+    with pytest.raises(flux_module.PanelArtFailed, match="needs FLUX_API_URL"):
+        create_openai(settings).generate(PanelRequest("a cat", (64, 64)))
 
 
 def test_a_usable_image_stage_does_not_stop_the_script(scripts_bought):
