@@ -5,6 +5,7 @@
  * work under WEB_TOKEN without headers. Both the grid and the timeline filter
  * by device (the registry from /api/devices supplies the labels).
  */
+import { ariaPressed, keepChoiceFocus } from '../a11y.js';
 import { apiJson } from '../api.js';
 import { el, fmtDateTime } from '../dom.js';
 
@@ -54,7 +55,12 @@ export function initArchive(section) {
     return visible;
   }
 
+  // Every press of a filter redraws the filters: the pressed one keeps focus.
   function render() {
+    keepChoiceFocus(section, draw);
+  }
+
+  function draw() {
     const visible = visibleIssues();
     empty.classList.toggle('hidden', visible.length > 0);
     empty.textContent = issues.length
@@ -80,6 +86,9 @@ export function initArchive(section) {
       const panels = arc.comics.reduce((sum, c) => sum + (c.panel_count ?? 0), 0);
       const active = arc.status.toLowerCase() === 'active';
       return el('button', {
+        type: 'button',
+        'aria-pressed': ariaPressed(activeFilter === arc.id),
+        'data-choice': `arc-card:${arc.id}`,
         class: `text-left shrink-0 w-64 border rounded-xl p-3 space-y-1 transition ${active
           ? 'border-indigo-500 bg-indigo-950/40 shadow-[0_0_16px_rgba(42,157,143,0.22)]'
           : 'border-[var(--line)] bg-[var(--ink-2)] hover:border-indigo-700'}`,
@@ -98,6 +107,9 @@ export function initArchive(section) {
 
   function chip(label, value, active) {
     return el('button', {
+      type: 'button',
+      'aria-pressed': ariaPressed(active),
+      'data-choice': `arc:${value ?? 'all'}`,
       class: `text-xs mono px-3 py-1 rounded-full border transition ${active
         ? 'border-indigo-500 text-indigo-300 bg-indigo-950/40'
         : 'border-gray-700 text-gray-400 hover:border-gray-500'}`,
@@ -107,6 +119,9 @@ export function initArchive(section) {
 
   function renderFilters() {
     const deviceChip = (label, value) => el('button', {
+      type: 'button',
+      'aria-pressed': ariaPressed(activeDevice === value),
+      'data-choice': `device:${value ?? 'all'}`,
       class: `text-xs mono px-3 py-1 rounded-full border transition ${activeDevice === value
         ? 'border-indigo-500 text-indigo-300 bg-indigo-950/40'
         : 'border-gray-700 text-gray-400 hover:border-gray-500'}`,

@@ -5,7 +5,7 @@
  * Imports carry no ?v= tag: the import map in index.html stamps every module
  * URL with the page's one version (see tests/test_static_html.py).
  */
-import { announce, keepLabelled, trapFocus } from './a11y.js';
+import { announce, trapFocus } from './a11y.js';
 import { apiJson } from './api.js';
 import { wireTokenChallenge } from './token-prompt.js';
 import { connect, onConnectionStatus } from './ws.js';
@@ -43,12 +43,24 @@ for (const tab of tabs) {
 }
 
 // Identity comes from the server (hostname, bound port, display model) — the
-// header never hardcodes device labels.
-async function renderIdentity() {
+// header never hardcodes device labels. The same answer says whether the
+// speech stage is making its text up, which the page must not hide.
+async function renderStatus() {
   try {
-    const { identity } = await apiJson('/api/status');
+    const { identity, stages } = await apiJson('/api/status');
     $('identityLine').textContent = `${identity.hostname}:${identity.port} \u2022 ${identity.display}`;
+    $('sttFabricatingBanner').hidden = !stages?.stt_fabricating;
   } catch { /* a wrong label is worse than no label */ }
+}
+
+// The settings view loads GET /api/plugins at start and after every save and
+// shares the answer: Demo mode gets a badge, and the speech warning is re-read.
+let pluginsSeen = false;
+
+function onPluginsChanged({ detail }) {
+  $('demoBadge').hidden = !detail?.demo_mode;
+  if (pluginsSeen) renderStatus();   // the first answer is page load: boot() already asked
+  pluginsSeen = true;
 }
 
 async function boot() {
@@ -63,14 +75,14 @@ async function boot() {
   }
 
   try {
+    window.addEventListener('plugins-changed', onPluginsChanged);
     initDashboard();
     archiveRef = initArchive($('view-archive'));
     initSettings($('view-settings'), config);
     initDevicesCard($('view-settings'));
-    keepLabelled($('view-settings'));   // settings rows build bare <label>s
     onConnectionStatus(setConnectionBadge);
     connect();
-    renderIdentity();
+    renderStatus();
     showView('dashboard');
   } catch (e) {
     // A broken view must not fail silently: log it and say so in the header.
@@ -86,9 +98,9 @@ async function boot() {
 
 /**
  * The wizard renders a full-screen overlay into `root`. Present it as the
- * modal it is: named dialog, focus kept inside, page behind it inert, labels
- * tied to their inputs on every step. It ends with a page reload, so nothing
- * is released.
+ * modal it is: named dialog, focus starting on the step heading and kept
+ * inside, page behind it inert. It ends with a page reload, so nothing is
+ * released.
  */
 function presentAsDialog(root, label) {
   const shell = root.firstElementChild;
@@ -97,8 +109,7 @@ function presentAsDialog(root, label) {
   shell.setAttribute('aria-modal', 'true');
   shell.setAttribute('aria-label', label);
   shell.tabIndex = -1;
-  keepLabelled(shell);
-  trapFocus(shell);
+  trapFocus(shell, { initialFocus: shell.querySelector('[data-step-heading]') });
 }
 
 boot();

@@ -3,43 +3,28 @@
  * previews, sneaky-mode radar, mined story elements, prompt debug log, and
  * the speech simulator. The DOM lives in index.html (#view-dashboard).
  */
+import { announceChanges, progressAttrs, setProgress } from '../a11y.js';
 import { apiJson, ApiError } from '../api.js';
 import { arcBibleDetails } from '../arc-bible.js';
 import { el, fmtTime } from '../dom.js';
 import { bindLightbox } from '../lightbox.js';
+import { createNotifier } from '../notices.js';
 import { noteCountLabel, pushNote, seedNotes } from '../notes.js';
-import { createPoller, interpolateSilence, switchOnConnection } from '../poller.js';
+import { createPoller, createVisibleGate, interpolateSilence, switchOnConnection } from '../poller.js';
+import { panelSources } from '../reader-model.js';
 import { onConnectionStatus, onEvent, send } from '../ws.js';
 
 const $ = (id) => document.getElementById(id);
 
-// ── Action feedback: busy buttons and non-blocking notices ────────────────
+// ── Action feedback: busy buttons and non-blocking notices (notices.js) ───
 /** What went wrong, in the server's words when it gave any. */
 export function errorText(e) {
   if (e instanceof ApiError) return e.errorLines().join(' \u2014 ');
   return e?.message ?? String(e);
 }
 
-const NOTICE_DWELL_MS = 8000;
-const NOTICE_KINDS = {
-  error: 'bg-red-950/95 border-red-800 text-red-200',
-  info: 'bg-[var(--ink-3)] border-[var(--line)] text-[var(--paper)]',
-};
-let noticeRegion = null;
+const notify = createNotifier();
 const BUSY_CLASS = 'opacity-60';
-
-function notify(text, kind = 'error') {
-  if (!noticeRegion) {
-    noticeRegion = el('div', {
-      class: 'fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm',
-      role: 'status', 'aria-live': 'polite',
-    });
-    document.body.append(noticeRegion);
-  }
-  const notice = el('div', { class: `text-sm px-3 py-2 rounded-lg border shadow-lg ${NOTICE_KINDS[kind]}` }, text);
-  noticeRegion.append(notice);
-  setTimeout(() => notice.remove(), NOTICE_DWELL_MS);
-}
 
 const reportFailure = (e, action) => notify(`${action} failed \u2014 ${errorText(e)}`);
 
@@ -114,9 +99,13 @@ let lastStatus = null;
 let lastStatusAt = 0;
 
 function renderSilence(status) {
-  $('currentSilence').innerText = status.current_silence_seconds.toFixed(1);
-  $('reqSilence').innerText = status.required_silence_seconds.toFixed(0);
+  const quiet = status.current_silence_seconds;
+  const needed = status.required_silence_seconds;
+  $('currentSilence').innerText = quiet.toFixed(1);
+  $('reqSilence').innerText = needed.toFixed(0);
   $('silenceProgressBar').style.width = `${status.silence_progress_pct}%`;
+  setProgress($('silenceProgress'), status.silence_progress_pct,
+    `${Math.floor(quiet)} of ${needed.toFixed(0)} seconds`);
 }
 
 function tickSilence() {
@@ -125,12 +114,17 @@ function tickSilence() {
   if (age <= STATUS_STALE_SECONDS) renderSilence(interpolateSilence(lastStatus, age));
 }
 
+// The indicator is redrawn on every status update; a screen reader hears
+// about it only when the state flips.
+const announceListening = announceChanges();
+
 function updateSneakyStatus(status) {
   if (!status) return;
   lastStatus = status;
   lastStatusAt = Date.now();
 
   const vad = $('vadIndicator');
+  announceListening(status.is_speaking ? 'Hearing talk' : 'Room is quiet');
   if (status.is_speaking) {
     vad.className = 'flex items-center gap-1.5 text-xs mono px-2.5 py-0.5 rounded-full bg-red-950/80 text-red-300 border border-red-900/80';
     vad.replaceChildren(el('span', { class: 'w-2 h-2 rounded-full bg-red-400 animate-ping' }), el('span', {}, 'Hearing talk'));
@@ -183,7 +177,11 @@ function arcCard(device, { bibleOpen = false } = {}) {
       el('div', { class: 'flex justify-between text-xs text-[var(--fog)] mb-1' },
         el('span', {}, 'Through this arc'),
         el('span', { class: 'mono' }, arc ? `${arc.panels_used} / ${arc.target_panels} panels` : '—')),
-      el('div', { class: 'w-full bg-[var(--ink)] rounded-full h-1.5 overflow-hidden' },
+      el('div', {
+        class: 'w-full bg-[var(--ink)] rounded-full h-1.5 overflow-hidden',
+        ...progressAttrs(progress, `Through this arc on ${device.name}`),
+        'aria-valuetext': arc ? `${arc.panels_used} of ${arc.target_panels} panels` : 'not started',
+      },
         el('div', { class: 'bg-indigo-500 h-1.5 rounded-full transition-all duration-500', style: `width: ${progress}%` })),
     ),
     bible);
@@ -230,25 +228,24 @@ async function loadDevices() {
   }
 }
 
-function showOriginals(issue, panelCount) {
-  const base = `/api/comics/${issue}`;
+function showOriginals(comic) {
+  const base = `/api/comics/${comic.issue_number}`;
   const box = $('originals');
   const color = $('colorImage');
   color.onload = () => box.classList.remove('hidden');
   color.onerror = () => box.classList.add('hidden');   // older issues have no originals
   color.src = `${base}/color.png`;
   bindLightbox(color, () => color.src, 'Colour composite');
-  $('panelList').replaceChildren(...Array.from({ length: panelCount || 0 }, (_, i) => {
-    const src = `${base}/panel${i + 1}.png`;
+  $('panelList').replaceChildren(...panelSources(comic).map(({ index, src }) => {
     // Panel 1 is usually the wide establishing shot — don't leave it half-width
     // in the 2/4-column thumbnail grid.
-    const span = i === 0 ? ' col-span-2 sm:col-span-4' : '';
+    const span = index === 1 ? ' col-span-2 sm:col-span-4' : '';
     const img = el('img', {
-      src, alt: `Panel ${i + 1}, raw`, loading: 'lazy',
+      src, alt: `Panel ${index}, raw`, loading: 'lazy',
       class: `w-full h-auto rounded border border-gray-700${span}`,
     });
-    img.onerror = () => img.remove();   // procedural panels have no raw art
-    bindLightbox(img, src, `Panel ${i + 1}`);
+    img.onerror = () => img.remove();   // procedural panels have no raw art: drop the probe quietly
+    bindLightbox(img, src, `Panel ${index}`);
     return img;
   }));
 }
@@ -259,18 +256,29 @@ function setActiveIssue(issue, seriesIssue, title) {
 }
 
 function updateComic(comic) {
-  showOriginals(comic.issue_number, comic.panel_count);
+  showOriginals(comic);
   setActiveIssue(comic.issue_number, comic.series_issue, comic.title);
   if (comic.displayed_at) {
     $('lastRefreshedAt').innerText = `Updated ${fmtTime(comic.displayed_at)}`;
   }
 }
 
+// A reveal pushed to a hidden tab loads nothing: the image is marked stale and
+// repainted once when the tab is looked at again. The "Updated" line is
+// worded when the reveal happened, not when it was finally painted.
+const whenVisible = createVisibleGate();
+
 function refreshComicImage(data) {
-  showOriginals(data.issue_number, data.panel_count);
-  setActiveIssue(data.issue_number, data.series_issue, data.title);
-  $('lastRefreshedAt').innerText = `Updated ${new Date().toLocaleTimeString()} after ${data.silence_seconds}s quiet`;
-  window.dispatchEvent(new CustomEvent('comics-changed'));
+  const updated = `Updated ${new Date().toLocaleTimeString()} after ${data.silence_seconds}s quiet`;
+  const image = $('comicImage');
+  image.dataset.stale = 'true';
+  whenVisible.run(() => {
+    delete image.dataset.stale;
+    showOriginals(data);
+    setActiveIssue(data.issue_number, data.series_issue, data.title);
+    $('lastRefreshedAt').innerText = updated;
+    window.dispatchEvent(new CustomEvent('comics-changed'));
+  });
 }
 
 // Room notes render from a capped, newest-first array (notes.js).
@@ -339,6 +347,7 @@ async function simulateSpeech() {
   if (!text) return;
   await apiJson('/api/test/simulate_speech', { method: 'POST', json: { text, duration: 3.2 } });
   input.value = '';
+  send({ cmd: 'PING' });   // the server just reset its silence clock: do not count on for up to 5 s
 }
 
 async function forceReveal() {

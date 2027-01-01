@@ -1,7 +1,8 @@
 /**
  * Battery-friendly timing primitives for the dashboard. Nothing here touches
  * the network or the DOM tree: a poller is an interval that sleeps while the
- * tab is hidden, a backoff hands out reconnect delays, and the silence
+ * tab is hidden, a visible gate defers work a hidden tab does not need, a
+ * backoff hands out reconnect delays, and the silence
  * interpolation lets the countdown tick locally between server updates.
  */
 
@@ -55,6 +56,28 @@ export function switchOnConnection(subscribe, { connected, disconnected }) {
     (up ? disconnected : connected)?.stop();
     (up ? connected : disconnected)?.start({ immediate: true });
   });
+}
+
+/**
+ * Work only a visible tab needs (repainting an image nobody can see). A
+ * visible tab runs it at once; a hidden one holds the newest piece as stale
+ * and runs it once on return, so a pushed event costs a hidden tab no fetch.
+ */
+export function createVisibleGate({ doc = globalThis.document } = {}) {
+  let pending = null;
+  doc?.addEventListener('visibilitychange', () => {
+    if (doc.hidden || !pending) return;
+    const work = pending;
+    pending = null;
+    work();
+  });
+  return {
+    run(work) {
+      if (doc?.hidden) pending = work;
+      else work();
+    },
+    get stale() { return pending !== null; },
+  };
 }
 
 /** Exponential reconnect delays: 2.5 s doubling to a 30 s cap, jittered down by up to 20%. */

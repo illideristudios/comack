@@ -44,3 +44,17 @@ export function keyTarget(event, at, length, { lightboxOpen = false } = {}) {
   if (FORM_TAGS.has(event.target?.tagName)) return null;
   return clampIndex(move(at, length), length);
 }
+
+/**
+ * The raw panel-art PNGs worth requesting for a comic. The server saves one
+ * only for panels a model drew, and today's payloads do not say which, so
+ * every panel is probed and the missing ones 404 (callers drop them quietly).
+ * A comic that carries `panel_images` (the 1-based numbers of its saved
+ * panels) is asked for exactly those.
+ */
+export function panelSources(comic) {
+  const indexes = Array.isArray(comic.panel_images)
+    ? comic.panel_images
+    : Array.from({ length: comic.panel_count || 0 }, (_, i) => i + 1);
+  return indexes.map((index) => ({ index, src: `/api/comics/${comic.issue_number}/panel${index}.png` }));
+}

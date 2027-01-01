@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  arcStep, buildIssues, clampIndex, indexOfIssue, keyTarget, parseIssueHash, visibleArcs,
+  arcStep, buildIssues, clampIndex, indexOfIssue, keyTarget, panelSources, parseIssueHash,
+  visibleArcs,
 } from '../../server/web/static/js/reader-model.js';
 
 const ARCS = [
@@ -83,4 +84,24 @@ test('indexOfIssue finds a deep-linked issue or reports -1', () => {
   assert.equal(indexOfIssue(ISSUES, 4), 3);
   assert.equal(indexOfIssue(ISSUES, 99), -1);
   assert.equal(indexOfIssue([], undefined), -1);
+});
+
+// ── raw panel art: which PNGs to ask the server for ────────────────────────
+test('without a list of saved panel images every panel is probed', () => {
+  assert.deepEqual(panelSources({ issue_number: 7, panel_count: 3 }), [
+    { index: 1, src: '/api/comics/7/panel1.png' },
+    { index: 2, src: '/api/comics/7/panel2.png' },
+    { index: 3, src: '/api/comics/7/panel3.png' },
+  ]);
+});
+
+test('a comic that lists its saved panel images is asked for exactly those', () => {
+  const comic = { issue_number: 7, panel_count: 3, panel_images: [1, 3] };
+  assert.deepEqual(panelSources(comic).map((p) => p.index), [1, 3]);
+  assert.deepEqual(panelSources({ ...comic, panel_images: [] }), []);   // procedural page: no request, no 404
+});
+
+test('a comic without a panel count has no panel art to ask for', () => {
+  assert.deepEqual(panelSources({ issue_number: 7 }), []);
+  assert.deepEqual(panelSources({ issue_number: 7, panel_count: null }), []);
 });
