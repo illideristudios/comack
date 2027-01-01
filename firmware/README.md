@@ -70,9 +70,29 @@ One-time setup:
 
 ```sh
 cargo install espup ldproxy espflash
-espup install          # Xtensa Rust toolchain ("esp" channel)
+espup install --targets esp32s3 --toolchain-version 1.100.0.0   # Xtensa Rust ("esp" channel)
 . ~/export-esp.sh
 ```
+
+The Xtensa toolchain is pinned because a plain `espup install` takes the
+newest one, and a newer compiler has broken this build before. Both boards
+were last built (1 January 2027, on an Apple Silicon Mac) with this set:
+
+| Piece | Version | Pinned in |
+|---|---|---|
+| Xtensa Rust (`esp` channel) | 1.100.0.0 | the `espup` command above; `version` in `.github/workflows/firmware.yml` |
+| ESP-IDF | v5.5.5 | `esp/.cargo/config.toml` (`ESP_IDF_VERSION`) |
+| esp-idf-svc / esp-idf-sys / esp-idf-hal | 0.54.3 / 0.39.1 / 0.48.1 | `esp/Cargo.toml`, `esp/Cargo.lock` |
+| embuild | 0.33.8 | `esp/Cargo.toml`, `esp/Cargo.lock` |
+| espup / ldproxy | 0.19.0 / 0.3.5 | not pinned |
+
+ESP-IDF's own compilers (GCC 14.2.0 and clang 19.1.2 for v5.5.5) are
+downloaded by the build into `esp/.embuild/`; nothing else has to match.
+"Built" means compiled and linked: this set has not been flashed to a
+device, so Wi-Fi, audio, the e-paper panel and Tailscale are untested on it.
+When you move any of these, build both boards (`cargo build --release` and
+`cargo build --release --features e1002`) and update this table and the
+workflow together.
 
 Then:
 
@@ -82,15 +102,38 @@ cp src/secrets.rs.example src/secrets.rs   # compile-time fallback: Wi-Fi networ
 cargo run --release                        # builds ESP-IDF v5.5.5 on first run, flashes, opens the monitor
 ```
 
-The compile-time fallback carries the server address too: `SERVER.host` in
-`firmware/crates/comack-core/src/config.rs` defaults to `localhost` — right
-for the desktop simulator, not for a real device. Set your server's hostname
-there before flashing an ESP target (the value is compiled in; a
-runtime-stored config on the device overrides it later).
+The compile-time fallback carries the server address too. `SERVER_HOST` and
+`SERVER_PORT` in `secrets.rs` set it; `scripts/provision-device.sh --server`
+writes them for you. Left empty, the build falls back to `SERVER` in
+`firmware/crates/comack-core/src/config.rs`, which is `localhost:8000` —
+right for the desktop simulator, not for a real device. Either way the value
+is compiled in, and a configuration saved on the device (through the portal)
+overrides it.
 
 All ESP-IDF configuration lives in `firmware/esp/sdkconfig.defaults`; the build reads no other sdkconfig file.
 
 `esp-idf-sys` builds the vendored C components in `components/`. It also generates Rust bindings for `microlink.h` as `esp_idf_svc::sys::microlink`.
+
+### Troubleshooting the build
+
+- **`error[E0609]: no field _stdin on type _reent`** (also `_stdout`,
+  `_stderr`) in `esp-idf-sys/src/stdio.rs`. The generated bindings hold an
+  empty `pub struct _reent { _address: u8 }`. This happened with
+  esp-idf-sys 0.38.1 and the toolchain a plain `espup install` gave in late
+  2026 (Xtensa Rust 1.100.0.0, esp-clang 22.1.4): that release generates the
+  bindings with espup's clang. esp-idf-sys 0.39.1 uses the libclang that
+  ESP-IDF v5.5 ships for itself (the build log says
+  `Using libclang from '…/esp-clang-libs/…'`). If you see the error, check
+  that `esp/Cargo.lock` still has esp-idf-sys 0.39.1 or newer and build with
+  `--locked`; if you changed versions, delete `esp/target` and rebuild.
+- **`error: rustc interrupted by SIGSEGV`** with `XtensaSizeReduce` in the
+  backtrace, while compiling `std` or another dependency. Xtensa Rust
+  1.100.0.0 does this now and then (2 of 11 builds here, on a busy machine).
+  It is not caused by the code: run the same `cargo build` again and it
+  continues from the crates already built. The CI job retries once for this.
+- **The first build stalls while downloading.** It fetches ESP-IDF and about
+  560 MB of compilers into `esp/.embuild/`. Rerun the build; finished
+  downloads are kept.
 
 ## Provisioning a device
 
@@ -202,16 +245,22 @@ Behaviour worth knowing:
   anything is written. A short Wi-Fi password or a key that does not start
   with `tskey-auth-` warns but proceeds.
 
-Two values stay compile-time constants in
-`firmware/crates/comack-core/src/config.rs` — `SERVER` and `DEVICE_NAME`. The
-script warns when your `--server`/`--name` differ from those defaults; edit
-the file before flashing to actually change them. (The runtime config store
-moves both on-chip: once a config is saved through the portal, the stored
-server and device name win.) Leaving `--tskey` empty
+`--server` is compiled into the flash: the script writes it to `SERVER_HOST`
+and `SERVER_PORT` in the rendered `secrets.rs`, and the firmware uses those
+instead of the `SERVER` default (`localhost:8000`) in
+`firmware/crates/comack-core/src/config.rs`. Passing the default, or nothing,
+leaves them empty and the `config.rs` value applies.
+
+`--name` is not compiled in. The device name is still the `DEVICE_NAME`
+constant in `config.rs`; the script only notes when yours differs. Edit the
+file before flashing, or set the name in the portal after first boot.
+
+Once a configuration is saved through the portal, the server and device name
+stored on the device win over both. Leaving `--tskey` empty
 keeps the placeholder: the device will not join a tailnet — after a portal
-save it runs LAN-only; with a fallback boot, since `SERVER`
-resolves via MagicDNS it will not reach the server by name either — point
-`SERVER` at a literal IP for a tailnet-less LAN setup.
+save it runs LAN-only; with a fallback boot, a server given by a MagicDNS
+name will not be reachable by name either — pass `--server` a literal IP
+for a tailnet-less LAN setup.
 
 Verification notes: executed here — `bash -n` and `shellcheck` clean, plus a
 stubbed-toolchain functional suite covering rendering and escaping, no-op
@@ -314,7 +363,9 @@ or reconnects, and that button presses and comic fetches still respond.
 
 ## Behaviour compared with the C++ firmware
 
-The port keeps the C++ firmware's timings: poll every 10 s, re-poll 2 s after a trigger while a new comic generates, snap back after 60 s of browsing, sample buttons every 50 ms, send 100 ms audio chunks, report every 50 chunks, and back off 2 s on reconnect. It also keeps the proven e-paper init sequence and the Wi-Fi rotation. These things changed on purpose:
+The port keeps the C++ firmware's timings while the server is reachable: poll every 10 s, re-poll 2 s after a trigger while a new comic generates, snap back after 60 s of browsing, sample buttons every 50 ms, send 100 ms audio chunks, report every 50 chunks, and wait 2 s before the first audio reconnect. It also keeps the proven e-paper init sequence and the Wi-Fi rotation. These things changed on purpose:
+
+- **Retries back off during an outage.** The C++ firmware retried at a fixed pace for ever. Now each failed audio reconnect doubles the wait, 2 s up to 60 s, and each failed comic poll doubles it, 10 s up to 120 s. A delivered audio chunk resets the audio wait to 2 s; a successful poll resets the poll wait to 10 s, and any button press brings the next poll back within 10 s. A stream that was delivering audio and then drops still reconnects at once. The Wi-Fi rejoin loop and the boot-time server probe still retry every second.
 
 - **The trigger fetches and shows on the press itself.** The C++ firmware waited for the 2 s re-poll; now a successful trigger POST polls, downloads and shows on the same tick. The 2 s cadence remains as catch-up while the server generates, until one cycle past the normal poll interval.
 
@@ -327,5 +378,5 @@ The port keeps the C++ firmware's timings: poll every 10 s, re-poll 2 s after a 
 - **The JSON parser accepts whitespace around `:`.**
 - **WebSocket frames use the 64-bit length form above 64 KiB.** C only had the 16-bit form. Audio chunks never reach that size.
 - **Wi-Fi also rotates when joining a network fails,** not only on disconnect.
-- **ESP-IDF is v5.5.5** (was 5.3.1), the version esp-idf-svc 0.53 is built and tested against.
+- **ESP-IDF is v5.5.5** (was 5.3.1), the version esp-idf-svc 0.54 is built and tested against.
 - **The app partition is 3 MB** (`partitions.csv`, flashed by espflash). The C build used the IDF's 1.5 MB single-app layout.
