@@ -52,10 +52,10 @@ def _decode(model, pcm: bytes, sample_rate: int) -> str:
             else:
                 kept.append(s.text.strip())
         if skipped:
-            logger.info(f"Skipped {len(skipped)} of {len(skipped) + len(kept)} segments: {'; '.join(skipped)}")
+            transcriber.logger.info(f"Skipped {len(skipped)} of {len(skipped) + len(kept)} segments: {'; '.join(skipped)}")
         return " ".join(kept)
     except Exception as e:
-        logger.error(f"Error in faster-whisper transcription: {e}")
+        transcriber.logger.error(f"Error in faster-whisper transcription: {e}")
         return ""
 
 
@@ -84,11 +84,17 @@ class DemoSTT:
 
 class AutoSTT:
     """Whisper when its model loads, else the canned phrases. `fabricating` is True once a
-    transcription was made up that way, so callers can say so instead of hiding it."""
+    transcription was made up that way, so callers can say so instead of hiding it;
+    `will_fabricate()` answers the same question before anything is heard."""
 
     def __init__(self, fallback: DemoSTT | None = None):
         self._fallback = fallback or DemoSTT()
         self.fabricating = False
+
+    def will_fabricate(self) -> bool:
+        """Whether speech would be replaced by canned phrases. Blocking: loads the Whisper
+        model if it is not loaded yet (the same load the first transcription would do)."""
+        return _transcriber()._get_whisper_model() is None
 
     def transcribe(self, pcm: bytes, sample_rate: int = 16000) -> str:
         model = _transcriber()._get_whisper_model()
