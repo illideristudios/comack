@@ -390,6 +390,9 @@ function startPromptLog() {
   if (!panel.open) loadPrompts();   // once, so the collapsed header's call count is real
 }
 
+// The house card and viewer mirror the default device; other rooms have their own cards.
+const isHouse = (deviceId) => !deviceId || deviceId === 'default';
+
 export function initDashboard() {
   const requestStatus = startLiveStatus();
   const devices = createPoller(loadDevices, DEVICES_SAFETY_MS).start({ immediate: true });
@@ -398,17 +401,18 @@ export function initDashboard() {
     updateSneakyStatus(data.sneaky_status);
     if (data.current_comic) updateComic(data.current_comic);
     devices.poke();
+    loadRecentNotes();   // whatever was heard while the socket was down
   });
   onEvent('SNEAKY_COMIC_REFRESH', (data) => {
     previewEpoch += 1;
     // The house viewer mirrors the default device's display; another room's
     // reveal must not relabel it (its own card updates via loadDevices).
-    if (!data.device_id || data.device_id === 'default') refreshComicImage(data);
+    if (isHouse(data.device_id)) refreshComicImage(data);
     devices.poke();
     requestStatus();   // the held issue is out: clear "Holding" without waiting for the next ping
   });
   onEvent('NEW_COMIC_QUEUED', (data) => {
-    updateSneakyStatus(data.status);
+    if (isHouse(data.status?.device_id)) updateSneakyStatus(data.status);
     devices.poke();
   });
   onEvent('NEW_TRANSCRIPT', (data) => addTranscriptItem(data.transcript));

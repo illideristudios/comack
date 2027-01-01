@@ -8,7 +8,7 @@
 import { announce, trapFocus } from './a11y.js';
 import { apiJson } from './api.js';
 import { wireTokenChallenge } from './token-prompt.js';
-import { connect, onConnectionStatus } from './ws.js';
+import { connect, onConnectionStatus, onEvent } from './ws.js';
 import { initDashboard, setConnectionBadge } from './views/dashboard.js';
 import { initArchive } from './views/archive.js';
 import { initSettings } from './views/settings.js';
@@ -81,6 +81,10 @@ async function boot() {
     initSettings($('view-settings'), config);
     initDevicesCard($('view-settings'));
     onConnectionStatus(setConnectionBadge);
+    // The speech check can take a while (it may load a model), and a reconnect
+    // may be to a restarted server: read the speech warning again after both.
+    onEvent('STAGES_CHECKED', renderStatus);
+    onEvent('INIT_SNAPSHOT', renderStatus);
     connect();
     renderStatus();
     showView('dashboard');

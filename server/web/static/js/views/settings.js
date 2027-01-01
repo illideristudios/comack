@@ -16,6 +16,7 @@ const FIELD_LABELS = {
   LLM_API_KEY: 'API key',
   MINER_LLM_URL: 'Miner URL (optional)',
   MINER_LLM_MODEL: 'Miner model (optional)',
+  MINER_LLM_API_KEY: 'Miner API key (optional)',
   HF_TOKEN: 'Hugging Face token',
   WEB_TOKEN: 'Dashboard token',
   FLUX_API_URL: 'API URL',
@@ -36,6 +37,7 @@ const FIELD_PLACEHOLDERS = {
   LLM_API_KEY: 'blank if the endpoint does not require auth',
   MINER_LLM_URL: 'empty = same as API URL',
   MINER_LLM_MODEL: 'empty = same as Model; e.g. openai/gpt-oss-20b:free',
+  MINER_LLM_API_KEY: 'blank if the miner endpoint does not require auth',
   HF_TOKEN: 'hf_…',
   FLUX_API_URL: 'http://localhost:8000/v1',
   FLUX_API_MODEL: 'model-id',
@@ -105,6 +107,17 @@ export function initSettings(root, initialConfig) {
     return ids.filter(Boolean).join(' ') || null;
   }
 
+  // A plugin can be selected but not installed. It still needs an option, or
+  // the browser shows the first choice as if that were the setting.
+  const choiceLabel = (name, choice) => (fields[name].choices.includes(choice) ? choice : `${choice} (not installed)`);
+
+  function enumOptions(name) {
+    const { choices } = fields[name];
+    const value = values[name];
+    return [...(choices.includes(value) ? [] : [value]), ...choices].map(
+      (choice) => el('option', { value: choice, selected: choice === value }, choiceLabel(name, choice)));
+  }
+
   function buildInput(name) {
     const field = fields[name];
     const value = displayValue(field, values[name]);
@@ -113,8 +126,7 @@ export function initSettings(root, initialConfig) {
       return el('input', { ...wiring, type: 'checkbox', checked: value, class: 'w-5 h-5 accent-indigo-500' });
     }
     if (field.value_type === 'enum') {
-      return el('select', { ...wiring, class: INPUT_CLASS },
-        field.choices.map((choice) => el('option', { value: choice, selected: choice === value }, choice)));
+      return el('select', { ...wiring, class: INPUT_CLASS }, enumOptions(name));
     }
     const type = field.secret ? 'password'
       : (field.value_type === 'int' || field.value_type === 'float') ? 'number' : 'text';
@@ -138,8 +150,9 @@ export function initSettings(root, initialConfig) {
 
   function originChip(stage) {
     return el('span', {
-      class: `text-[11px] mono px-2 py-0.5 rounded-full border ${stage.thirdParty
-        ? 'bg-amber-950 text-amber-300 border-amber-800'
+      class: `text-[11px] mono px-2 py-0.5 rounded-full border ${stage.error
+        ? 'bg-red-950 text-red-300 border-red-800'
+        : stage.thirdParty ? 'bg-amber-950 text-amber-300 border-amber-800'
         : 'bg-gray-800 text-gray-300 border-gray-700'}`,
     }, stage.thirdParty ? 'third-party plugin' : stage.origin === 'not installed' ? 'not installed' : 'built-in');
   }
@@ -149,7 +162,7 @@ export function initSettings(root, initialConfig) {
       const stage = stages[name];
       line.replaceChildren(...(stage ? [originChip(stage), el('span', {}, stage.summary)] : []));
       for (const option of inputs.get(name)?.options ?? []) {
-        option.textContent = stage?.optionLabels[option.value] ?? option.value;
+        option.textContent = stage?.optionLabels[option.value] ?? choiceLabel(name, option.value);
       }
     }
   }
@@ -304,9 +317,11 @@ export function initSettings(root, initialConfig) {
       if (dirty.has(name)) continue;  // never clobber an edit in progress
       const field = fields[name];
       if (field.value_type === 'bool') input.checked = values[name];
+      else if (field.value_type === 'enum') input.replaceChildren(...enumOptions(name));
       else input.value = displayValue(field, values[name]) ?? '';
       originals.set(name, readValue(input, field));
     }
+    paintStages();   // rebuilt options get their plugin labels back
     return config;
   }
 
