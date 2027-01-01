@@ -22,5 +22,7 @@ Comack is designed for a **private network** (typically a Tailscale tailnet):
 
 - Defaults bind `0.0.0.0` with `WEB_TOKEN` empty: browser and API surfaces are open to anyone who can reach the host. Set `WEB_TOKEN` (and prefer a tailnet or firewall) before exposing the machine beyond a trusted LAN.
 - Device-critical paths (`/ws/audio`, comic image/bin fetches, device button presses) stay tokenless so the e-paper appliance can function — treat network reachability as the trust boundary.
+- `./scripts/demo.sh` binds `127.0.0.1` only; it has no access token.
+- A plugin (see [docs/plugins.md](docs/plugins.md)) is ordinary Python that runs inside the server process with everything the server can reach, and a speech-to-text plugin receives the raw room audio. Install only plugins you trust, into the server's own environment.
 - Never commit `.env` or `firmware/esp/src/secrets.rs`. Copy the `*.example` files instead.
 - Rotate any Tailscale auth key, Wi‑Fi password, or API token that ever appeared in a commit, paste, or screenshot.

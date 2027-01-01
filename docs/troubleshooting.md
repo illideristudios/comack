@@ -24,9 +24,20 @@ Bounds for every variable: [configuration reference](configuration-reference.md)
 Example — inverting a validated pair prints both names:
 
 ```
-COMIC_MIN_MINUTES = 5000: Value error, COMIC_MIN_MINUTES (5000) must not
-exceed COMIC_MAX_MINUTES (1440)
+Comack configuration is invalid:
+  Value error, COMIC_MIN_MINUTES (5000.0) must not exceed COMIC_MAX_MINUTES (720.0)
 ```
+
+**`No image plugin named 'stubb'. Available: auto, diffusers, openai, stub.
+Did you mean 'stub'?` followed by `Application startup failed`** — one of
+`STT_BACKEND`, `MINER_BACKEND`, `STORY_BACKEND` or `IMAGE_BACKEND` names a
+plugin that is not installed in the environment the server runs in: a typo,
+or a third-party plugin that was installed into a different venv. The server
+refuses to start rather than run with a stage missing, so the dashboard cannot
+be used to repair it. Fix the line in `.env` (or the environment variable) and
+start again; `auto` is always valid. The same mistake made on the Settings
+page or through `PATCH /api/config` is rejected with that message and changes
+nothing. [plugins.md](plugins.md#selecting-a-plugin) has the details.
 
 **`Unknown setting XYZ in the environment` warning** — a variable that looks
 Comack-related (prefixes like `LLM_`, `FLUX_`, `COMIC_`, …) matches no
@@ -152,12 +163,16 @@ The device connects *out* to the server; check the server side first:
    with `4401` before it is ever accepted (a mistyped token is never silently
    treated as the `default` device).
 2. **Server log.** A successful device stream logs
-   `reTerminal E1001 audio streamer connected: device '<id>'.` on `/ws/audio`. Absent line =
+   `reTerminal audio streamer connected: device '<id>'.` on `/ws/audio`. Absent line =
    the device isn't reaching the server (wrong `HOST:PORT`, different
    network, Tailscale down).
-3. **Event feed.** Display refreshes ride `/ws/events`; the simulator and
-   firmware reconnect every 2 s on failure, so a transient server restart
-   self-heals.
+3. **After a server restart.** Nothing needs doing on the device, but it is
+   not instant. The firmware retries its audio stream after 2 s, doubling the
+   wait up to 60 s while the server stays unreachable, and polls for a new
+   comic every 10 s, doubling up to 120 s; a button press brings the next poll
+   forward. The desktop simulator listens on `/ws/events` and retries every
+   2 s. So after a long outage a device can take up to two minutes to
+   notice the server is back.
 4. **Server reachable?** `curl http://<server>:8000/api/status` from the
    device's network position. With `WEB_TOKEN` set, `/ws/audio` and the
    comic-read paths stay tokenless on purpose (see

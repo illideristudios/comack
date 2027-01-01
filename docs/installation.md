@@ -32,18 +32,43 @@ stand-in: a canned room transcript (scrambled like real speech), a canned
 story writer, and panel art drawn without a model. The stand-ins are ordinary
 plugins — [plugins.md](plugins.md) lists them and shows how to write your own.
 
+Within a few seconds — about ten on a first start, while the scrambler builds
+its word pools, which are cached afterwards — the log reads (the arc's length
+varies from run to run):
+
+```
+comack.main: Generation stages: stt=demo, miner=demo, story=canned, image=stub (DEMO_MODE: no LLM, GPU or network needed)
+comack.main: DEMO_MODE: seeded 12 room notes from the canned demo transcript.
+comack.story: New story arc #1 for device 'default': 'The Night Shift at Lighthouse Nine' (cozy maritime mystery), target 52 panels
+comack.main: ⚡ Immediate comic generation completed and dispatched to display!
+```
+
+and the dashboard shows issue #001. The same comic is at
+`/api/comics/current` (JSON) and `/api/comics/current.png` (the 800×480
+page). Stop the server with Ctrl-C.
+
 What the script does and does not touch:
 
-- Demo settings are written once to `data/demo/demo.env`, and the demo's
-  database and comics live next to it in `data/demo/`. The script points the
-  server there with `COMACK_ENV_FILE` and `COMACK_DATA_DIR`, so the checkout's
-  real `.env` and `data/` are never read or written. Delete `data/demo/` to
-  start over.
-- It binds `127.0.0.1` only (the demo has no access token) and skips the
-  onboarding wizard (`ONBOARDED=true`): there is nothing to configure.
-- The first run needs the network once: `pip` installs the light core, and
-  the privacy scrambler downloads its NLTK tagger and word corpus the first
-  time it scrambles text. Nothing else leaves the machine.
+- Demo settings are written once to `data/demo/demo.env`: `DEMO_MODE=true`,
+  `HOST=127.0.0.1` (the demo has no access token), `PORT=8000`,
+  `ONBOARDED=true` (nothing to configure, so no wizard),
+  `SNEAKY_SILENCE_SECONDS=0` and empty `LLM_URL` / `FLUX_API_URL`. The file is
+  yours afterwards: edits made there or on the dashboard's Settings page are
+  kept, and the URL the script prints follows its `HOST` and `PORT` (or
+  exported `HOST` / `PORT` variables, or `--port`).
+- The demo's database and comics live next to that file in `data/demo/`. The
+  script points the server there with `COMACK_ENV_FILE` and
+  `COMACK_DATA_DIR`, so the checkout's real `.env` and `data/` are never read
+  or written. Delete `data/demo/` to start over.
+- The settings are generated rather than shipped as a fourth file in
+  [`presets/`](../presets/) because every file there is offered by the
+  onboarding wizard as a hardware profile (`GET /api/config/presets`), and the
+  demo is not one.
+- The first run needs the network once: the light core is installed from
+  PyPI, and the privacy scrambler downloads its NLTK tagger and word corpus
+  the first time it scrambles text. Nothing else leaves the machine.
+- A `.venv` made by `uv venv` (which has no `pip`) works: the script installs
+  with `uv pip` when the venv has no pip and `uv` is on `PATH`.
 
 The rest of this page is for a real install.
 
@@ -64,7 +89,9 @@ systemd unit rendering covered over on
 `./scripts/setup.sh` is idempotent (every step skips itself when already
 done); `--ai` adds [the heavy stack](#4-add-the-heavy-ai-stack-optional),
 `--dev` the test and lint tools, and `--no-systemd` keeps it from installing
-the unit (no `sudo`, nothing changed outside the checkout).
+the unit (no `sudo`, nothing changed outside the checkout). With `uv`:
+`uv venv .venv && uv pip install -e .` gives the same result, and the scripts
+accept that venv.
 
 The light core installs FastAPI, uvicorn, Pillow, NumPy, NLTK, httpx and
 pydantic-settings — everything the API, privacy scrambler, compositor and web
@@ -74,9 +101,10 @@ them, and every import they are needed for degrades gracefully without them.
 
 To also run the test suite you need the `dev` extra: `pip install -e '.[dev]'`.
 The suite runs without the heavy dependencies, against a throwaway data
-directory and with real network access blocked: `pytest -q`. CI runs the same
-command (the badge on the README shows its state);
-[CONTRIBUTING.md](../CONTRIBUTING.md) has the faster loops.
+directory and with real network access blocked: `pytest -q`, under a minute on
+a laptop. CI runs it with a timeout and a coverage report (the badge on the
+README shows its state); [CONTRIBUTING.md](../CONTRIBUTING.md) has the other
+commands.
 
 ## 2. First run
 
@@ -90,7 +118,8 @@ python -m server            # binds the HOST / PORT settings (.env); --host / --
 launcher the systemd unit, the Docker image and the scripts share, so `HOST`
 and `PORT` in `.env` decide the bind address everywhere. The default `HOST` is
 `0.0.0.0` (all interfaces); set `HOST=127.0.0.1` to keep a laptop install
-local.
+local. `run_server.sh` needs the checkout's `.venv`; with Comack installed any
+other way (conda, a system-wide environment), run `python -m server` there.
 
 Open **http://localhost:8000/** — the first run leads with the setup wizard,
 described below. What the server log shows on a light install with no LLM
@@ -99,10 +128,14 @@ configured (timestamps trimmed):
 ```
 INFO:     Started server process [2726]
 INFO:     Waiting for application startup.
+comack.main: Generation stages: stt=auto, miner=llm, story=llm, image=auto
+comack.main: WEB_TOKEN is unset while binding 0.0.0.0 — every HTTP/WS surface is open to the network. …
 comack.main: No existing comic found. Generating initial comic Issue #001...
+comack.transcriber: Could not load faster-whisper: No module named 'faster_whisper'. Falling back to conversational mock/fallback transcriber.
+comack.main: Speech is NOT being transcribed: no Whisper model could be loaded, so the speech-to-text stage is substituting canned phrases for what was said, …
 comack.main: ⚡ Nothing held; generating a comic for immediate display...
-comack.main: Executing comic generation cycle for device 'default'...
-comack.main: Gathered 0 dialogue snippets for this cycle (wanted 8; 0 left queued).
+comack.application.comic_pipeline: Executing comic generation cycle for device 'default'...
+comack.application.comic_pipeline: Gathered 0 dialogue snippets for this cycle (wanted 8; 0 left queued).
 comack.llm: LLM_URL is not set; skipping the LLM call
 comack.main: Error executing immediate comic cycle: the LLM did not invent a new arc; the next cycle retries
 comack.main: Comic scheduler started: 60.0-720.0 min between comics.
@@ -114,20 +147,23 @@ because no LLM is configured on a light install — reports that the cycle
 failed and will retry. The dashboard, wizard, settings, archive and reader all
 work; comics themselves need [backends](#4-add-the-heavy-ai-stack-optional)
 (or [the demo](#0-the-one-command-demo), which needs none).
-A warning also appears (once, per process) when audio arrives and
-`faster-whisper` is absent:
 
-```
-comack.transcriber: Could not load faster-whisper: No module named 'faster_whisper'.
-Falling back to conversational mock/fallback transcriber.
-```
+Three of those lines deserve a second look:
 
-Read that one carefully: with `STT_BACKEND=auto` (the default) and no
-`faster-whisper`, the server substitutes canned stand-in phrases for what was
-said, so the light install can be explored end to end. That is not
-transcription. For a real deployment set `STT_BACKEND=whisper` — Whisper or
-nothing, never invented speech sent to your LLM. The three shipped
-[presets](../presets/) set it.
+- **`Generation stages`** names the plugin running each pipeline stage.
+  `GET /api/plugins` reports the same, with everything installed. A stage
+  name in `.env` that is not installed stops the server right here, with the
+  list of names that are ([plugins.md](plugins.md#selecting-a-plugin)).
+- **`WEB_TOKEN is unset while binding 0.0.0.0`**: the default is open access
+  on every interface, for a trusted LAN or tailnet. Set `HOST=127.0.0.1` or a
+  `WEB_TOKEN` otherwise ([self-hosting](self-hosting.md#access-token-web_token)).
+- **`Speech is NOT being transcribed`**: with `STT_BACKEND=auto` (the default)
+  and no `faster-whisper`, the server substitutes canned stand-in phrases for
+  what was said, so the light install can be explored end to end. That is not
+  transcription, and the server says so at startup rather than when the first
+  audio arrives. For a real deployment set `STT_BACKEND=whisper` — Whisper or
+  nothing, never invented speech sent to your LLM. The three shipped
+  [presets](../presets/) set it.
 
 State lives in `data/` (SQLite database plus comic files, created at startup;
 `COMACK_DATA_DIR` moves it). A fresh database starts empty: the dashboard,
@@ -272,26 +308,35 @@ What this page claims from execution (light core, no GPU):
 - `pip install -e '.[dev]'` (the light core plus pytest/ruff) and the full
   `pytest -q` run. Test counts are not quoted here because they go stale; CI
   is the record.
-- `scripts/demo.sh`: `tests/test_ops_files.py` runs it against a stand-in
-  interpreter and checks the settings file it writes, the data directory and
-  settings file it exports, and that it leaves `.env` and `data/` alone. It
-  was also run for real on a light install: the server started on
-  `127.0.0.1` with `DEMO_MODE=true` and served the dashboard.
-- `scripts/setup.sh`: the same test file runs it in a throwaway checkout with
-  a stand-in interpreter and checks the rendered unit (real user and paths,
+- `scripts/demo.sh`, from a fresh clone on macOS with no `.venv`: it made
+  the venv, installed the light core, started on `127.0.0.1:8000` and drew
+  issue #001 without an LLM, GPU or model download;
+  `/api/comics/current` and `/api/comics/current.png` (800×480) answered, and
+  the checkout's `.env` and `data/` stayed untouched. It was run again in a
+  venv made by `uv venv`, and with `PORT` exported. `tests/test_ops_files.py`
+  runs it against a stand-in interpreter on every test run and checks the
+  settings file, the exported paths, the printed URL and the `uv` fallback.
+- `scripts/setup.sh --dev --no-systemd`, from a fresh clone with a
+  `uv`-made venv, twice (the second run skipped every step), then
+  `./run_server.sh`. The test file also runs it in a throwaway checkout with a
+  stand-in interpreter and checks the rendered unit (real user and paths,
   `python -m server`, no placeholders), `--no-systemd`, `--dev`, and that an
   existing `.env` is left untouched. Every tracked shell script passes
   `bash -n` and shellcheck. Installing the unit on a real systemd host was
   not exercised.
-- Server boot through `python -m server`, the startup log lines, and the
-  honest first-comic failure shown above.
+- `python3 -m venv .venv`, `pip install -e .` and `python -m server` from a
+  fresh clone: the startup log above is that run (Python 3.15; CI uses 3.11),
+  with the honest first-comic failure. `tests/test_docs_drift.py` checks that
+  each quoted log line is still written by the logger it names.
 - All three connection probes and their "not installed / not configured"
-  responses, via the UI and `POST /api/config/test/{llm,image,whisper}`.
-- The full onboarding walkthrough (with consent gate) and every screenshot
-  above, in headless Chrome at 1440×900.
-- The simulator: headless streaming against the running server (server-side
-  log evidence), and the GUI window rendered under a virtual display for the
-  screenshot.
+  responses, via the UI and `POST /api/config/test/{llm,image,whisper}`, and
+  the full onboarding walkthrough (with consent gate) with every screenshot
+  above, in headless Chrome at 1440×900. These were executed in an earlier
+  round and not repeated after the dashboard's accessibility changes; the
+  screenshots were not retaken.
+- The simulator: headless streaming against the running demo server
+  (server-side log evidence). The GUI window was rendered under a virtual
+  display for the screenshot in an earlier round, not this one.
 - Docker: see [self-hosting](self-hosting.md) for what was and was not
   covered; the container build itself was **not** executed.
 

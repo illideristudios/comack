@@ -6,14 +6,27 @@ convenient starting point for a real one.
 
 ## Try it
 
-From the Comack repository root, in the environment the server runs in:
+From the Comack repository root, in the environment the server runs in (activate the
+venv first; for a venv made by `uv`, use `uv pip install -e ...`):
 
 ```bash
 pip install -e examples/comack-plugin-example
 IMAGE_BACKEND=checkerboard DEMO_MODE=true python -m server
 ```
 
-Optional: `COMACK_PLUGIN_CHECKERBOARD_SQUARE=12` sets the square size in pixels.
+`DEMO_MODE=true` runs the other three stages on their offline stand-ins, so a comic of
+checkerboard panels appears on the dashboard with no LLM or GPU. To confirm the plugin
+is the one drawing:
+
+```bash
+curl -s localhost:8000/api/plugins     # image: "resolved": "checkerboard", source "entry_point"
+```
+
+Optional: `COMACK_PLUGIN_CHECKERBOARD_SQUARE=12` sets the square size in pixels
+(default 24).
+
+A mistyped name (`IMAGE_BACKEND=checkerbord`) stops the server at startup with the list
+of installed image plugins and the closest match.
 
 ## How it is wired
 

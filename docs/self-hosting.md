@@ -16,8 +16,12 @@ Three deployment shapes; pick by where rendering happens:
 [installation](installation.md#0-the-one-command-demo).)
 
 Verification status for this page, stated up front. **Not executed:** a
-`docker build` or container run, and installing or starting the unit on a real
-systemd host. **Executed by the test suite** (`tests/test_ops_files.py`, with
+`docker build` or container run (no Docker daemon was available in any
+documentation pass; the `Dockerfile`, `.dockerignore` and compose file were
+checked by reading them against the code), and installing or starting the unit
+on a real systemd host. **Executed for real:** `./scripts/setup.sh --dev
+--no-systemd` from a fresh clone on macOS, twice, followed by
+`./run_server.sh`. **Executed by the test suite** (`tests/test_ops_files.py`, with
 stand-in tools on `PATH`): `scripts/setup.sh` rendering the unit in a
 throwaway checkout (real user and paths, no placeholders, `--no-systemd`,
 `--dev`, an existing `.env` left untouched); `deploy_server.sh` (usage errors,
@@ -90,7 +94,9 @@ torch/diffusers/faster-whisper stack), seeds `.env`, and renders
 [`comack.service`](../comack.service) with your user and real paths into
 `comack.service.rendered` — installing it when systemd is present, printing
 the copy commands when not. `--no-systemd` renders the file and stops there:
-no `sudo`, nothing changed outside the checkout.
+no `sudo`, nothing changed outside the checkout. The closing "Next steps"
+lists `systemctl` only when the unit was actually installed. An existing
+`.venv` is reused, including one made by `uv venv`.
 
 ```sh
 ./scripts/setup.sh            # add --ai for the local inference stack

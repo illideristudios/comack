@@ -120,3 +120,109 @@ def test_no_invented_contact_details():
     for path in tracked_docs() + [".github/ISSUE_TEMPLATE/config.yml"]:
         assert not re.search(r"[\w.+-]+@[\w-]+\.(?:com|org|net|io|dev)\b", read(path)
                              .replace("comack@myhost", "").replace("comack@192", "")), path
+
+
+# ── links, log lines and claims checked against the merged code ──────────────
+
+def github_anchor(heading: str) -> str:
+    """The id GitHub gives a heading: lowercase, punctuation dropped, spaces to hyphens."""
+    text = re.sub(r"[`*]|\[([^\]]*)\]\([^)]*\)", r"\1", heading).strip().lower()
+    return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+
+
+def anchors(path: Path) -> set[str]:
+    prose = re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.S)
+    return {github_anchor(heading) for heading in re.findall(r"^#+ (.*)$", prose, re.M)}
+
+
+def relative_links(doc: str) -> list[str]:
+    prose = re.sub(r"```.*?```", "", read(doc), flags=re.S)
+    return [target for target in re.findall(r"\]\(([^)\s]+)\)", prose)
+            if not re.match(r"[a-z]+:", target)]
+
+
+def broken_links(doc: str) -> list[str]:
+    broken = []
+    for link in relative_links(doc):
+        target, _, anchor = link.partition("#")
+        path = (ROOT / doc).parent / target if target else ROOT / doc
+        if not path.exists() or (anchor and path.suffix == ".md" and anchor not in anchors(path)):
+            broken.append(link)
+    return broken
+
+
+@pytest.mark.parametrize("doc", tracked_docs())
+def test_relative_links_and_anchors_resolve(doc):
+    assert broken_links(doc) == []
+
+
+def quoted_log_lines(doc: str) -> list[tuple[str, str]]:
+    """(logger, message) for every `comack.x: message` line in the doc's code blocks."""
+    fenced = "\n".join(re.split(r"^```.*$", read(doc), flags=re.M)[1::2])
+    return re.findall(r"^(comack\.[\w.]+): (.+)$", fenced, re.M)
+
+
+def logger_sources(logger: str) -> str:
+    """The source of every server module that logs under this name."""
+    return "\n".join(text for text in (path.read_text(encoding="utf-8") for path in (ROOT / "server").rglob("*.py"))
+                     if f'getLogger("{logger}")' in text)
+
+
+def fixed_words(message: str) -> str:
+    """The words a log call spells out before its first interpolated value."""
+    return re.split(r"[\d'#{(:=…]", message, maxsplit=1)[0].strip()
+
+
+@pytest.mark.parametrize("doc", ["docs/installation.md"])
+def test_quoted_log_lines_come_from_the_logger_they_name(doc):
+    quoted = quoted_log_lines(doc)
+    assert len(quoted) >= 8  # the first-run walkthrough
+    wrong = [(logger, message) for logger, message in quoted
+             if len(fixed_words(message)) < 8 or fixed_words(message) not in logger_sources(logger)]
+    assert wrong == []
+
+
+def test_plugin_guide_describes_selection_as_the_server_does_it():
+    text = " ".join(read("docs/plugins.md").split())
+    assert "Restart the server after changing a selector" not in text
+    for needed in ("stops the server at startup", "`entry_point`", "COMACK_PLUGIN_CHECKERBOARD_SQUARE",
+                   "uv pip install", "tests/contracts"):
+        assert needed in text, needed
+
+
+def test_example_readme_and_guide_give_the_same_commands():
+    command = "IMAGE_BACKEND=checkerboard DEMO_MODE=true python -m server"
+    assert command in read("docs/plugins.md")
+    assert command in read("examples/comack-plugin-example/README.md")
+
+
+def test_demo_docs_say_where_the_settings_really_are():
+    """demo.sh writes data/demo/demo.env; presets/ holds only the wizard's hardware profiles."""
+    assert sorted(path.name for path in (ROOT / "presets").glob("*.env")) == [
+        "cpu-only.env", "external-api.env", "local-gpu.env"]
+    assert 'DEMO_ENV="$DEMO_DIR/demo.env"' in read("scripts/demo.sh")
+    for doc in ("README.md", "docs/installation.md"):
+        assert "data/demo/demo.env" in read(doc), doc
+    assert [doc for doc in tracked_docs() if "presets/demo.env" in read(doc)] == []
+
+
+def test_contributing_says_where_the_ports_are_and_how_to_add_a_stage():
+    text = read("CONTRIBUTING.md")
+    for needed in ("server/generation/ports.py", "server/application/ports.py",
+                   "server/generation/registry.py", "tests/contracts/test_builtin_contracts.py",
+                   "tests/fakes.py"):
+        assert needed in text, needed
+        assert (ROOT / needed).exists(), needed
+
+
+def test_changelog_unreleased_names_what_this_branch_adds():
+    unreleased = read("CHANGELOG.md").split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    for needed in ("`GET /api/plugins`", "`DEMO_MODE`", "`python -m server`", "`COMACK_DATA_DIR`",
+                   "`COMACK_ENV_FILE`", "COMACK_PLUGIN_<NAME>_<KEY>", "`IMAGE_BACKEND`", "dither",
+                   "backs off", "modem sleep", "focus", "event"):
+        assert needed in unreleased, needed
+
+
+def test_troubleshooting_quotes_the_audio_log_line_the_server_writes():
+    assert "reTerminal audio streamer connected: device '" in read("server/main.py")
+    assert "reTerminal audio streamer connected: device '<id>'." in " ".join(read("docs/troubleshooting.md").split())
