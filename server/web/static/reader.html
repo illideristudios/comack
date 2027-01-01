@@ -5,86 +5,123 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Comack Reader</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,600;9..40,700&family=IBM+Plex+Mono:wght@400;600&display=swap">
+  <!-- no favicon file: an empty one stops the browser asking for /favicon.ico (404) -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/css/app.css?v=a11y-1">
   <style>
-    :root {
-      --bg: #1c1916; --card: #26211c; --line: #3d362e; --text: #f0ebe3;
-      --dim: #a39a8e; --accent: #2a9d8f; --paper: #f3ece2;
-    }
+    /* Colour tokens and the shared components (token prompt, lightbox, series
+       bible, focus ring, touch targets) live in /static/css/app.css. */
     * { box-sizing: border-box; }
     body {
-      margin: 0; color: var(--text); font-family: 'DM Sans', system-ui, sans-serif;
-      background: radial-gradient(900px 480px at 12% -8%, rgba(42, 157, 143, 0.12), transparent 55%), var(--bg);
+      margin: 0; color: var(--text); font-family: var(--font-sans);
+      background: radial-gradient(900px 480px at 12% -8%, rgba(42, 157, 143, 0.12), transparent 55%), var(--ink);
     }
-    .mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-             padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--card); }
-    header a { color: var(--dim); text-decoration: none; font-size: 12px; }
-    header a:hover { color: var(--accent); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+             padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--ink-2); }
+    header h1 { margin: 0; font-size: 16px; }
+    header select { flex: 1 1 140px; min-width: 0; }
+    header a { color: var(--mist); text-decoration: none; font-size: 13px; }
+    header a:hover { color: var(--accent-soft); }
     main { max-width: 900px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-    select, button { font: inherit; font-size: 13px; color: var(--text); background: var(--card);
-                     border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+    select, button { font: inherit; font-size: 13px; color: var(--text); background: var(--ink-2);
+                     border: 1px solid var(--line-strong); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
     select { max-width: 100%; }
     button:hover:not(:disabled), select:hover { border-color: var(--accent); }
-    button:disabled { opacity: .35; cursor: default; }
-    .arc h2 { margin: 0; font-size: 20px; }
-    .arc p { margin: 4px 0 0; color: var(--dim); font-size: 13px; }
+    button:disabled { opacity: .45; cursor: default; }
+    .arc h2 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
+    .arc p { margin: 4px 0 0; color: var(--fog); font-size: 13px; }
     .page { background: linear-gradient(160deg, #ebe4d8, var(--paper)); border-radius: 14px; padding: 12px; box-shadow: inset 0 0 0 8px #2a251f; }
     .page img { display: block; width: 100%; height: auto; aspect-ratio: 800 / 480; background: #fff; border-radius: 4px; }
     .page img.eink { image-rendering: pixelated; }
     .view { display: flex; gap: 6px; }
-    .view button.on { border-color: var(--accent); color: var(--accent); }
-    .panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+    .view button.on { border-color: var(--accent); color: var(--accent-soft); }
+    .panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
     .panels img { display: block; width: 100%; height: auto; border-radius: 4px; border: 1px solid var(--line); }
     .panels img:first-child { grid-column: 1 / -1; }
     .panels:empty { display: none; }
     .nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .nav .group { display: flex; gap: 6px; }
-    .issue { font-size: 13px; color: var(--dim); text-align: center; flex: 1; min-width: 160px; }
+    .issue { font-size: 13px; color: var(--fog); text-align: center; flex: 1; min-width: 160px; overflow-wrap: anywhere; }
     .issue b { color: var(--text); }
     .chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .chips button { font-size: 12px; padding: 4px 8px; }
-    .chips button.on { border-color: var(--accent); color: var(--accent); }
-    .empty { color: var(--dim); text-align: center; padding: 48px 0; }
+    .chips button.on { border-color: var(--accent); color: var(--accent-soft); }
+    .empty { color: var(--fog); text-align: center; padding: 48px 0; }
+    /* Phones: the issue label gets its own row above the two button groups. */
+    @media (max-width: 480px) {
+      .issue { order: -1; flex-basis: 100%; }
+    }
   </style>
+  <!-- Cache busting: static files are served without Cache-Control, so every
+       local asset carries one version tag. The import map rewrites each module
+       URL to its ?v= form, so imports inside the modules stay plain. When any
+       static file changes, bump the tag everywhere (here and in the other
+       page); tests/test_static_html.py fails if a module is missing or the
+       tags disagree. -->
+  <script type="importmap">
+{
+    "imports": {
+      "/static/js/a11y.js": "/static/js/a11y.js?v=a11y-1",
+      "/static/js/api.js": "/static/js/api.js?v=a11y-1",
+      "/static/js/arc-bible.js": "/static/js/arc-bible.js?v=a11y-1",
+      "/static/js/auth.js": "/static/js/auth.js?v=a11y-1",
+      "/static/js/dom.js": "/static/js/dom.js?v=a11y-1",
+      "/static/js/lightbox.js": "/static/js/lightbox.js?v=a11y-1",
+      "/static/js/main.js": "/static/js/main.js?v=a11y-1",
+      "/static/js/notes.js": "/static/js/notes.js?v=a11y-1",
+      "/static/js/poller.js": "/static/js/poller.js?v=a11y-1",
+      "/static/js/reader-model.js": "/static/js/reader-model.js?v=a11y-1",
+      "/static/js/settings-groups.js": "/static/js/settings-groups.js?v=a11y-1",
+      "/static/js/token-prompt.js": "/static/js/token-prompt.js?v=a11y-1",
+      "/static/js/views/archive.js": "/static/js/views/archive.js?v=a11y-1",
+      "/static/js/views/dashboard.js": "/static/js/views/dashboard.js?v=a11y-1",
+      "/static/js/views/devices.js": "/static/js/views/devices.js?v=a11y-1",
+      "/static/js/views/onboarding.js": "/static/js/views/onboarding.js?v=a11y-1",
+      "/static/js/views/reader.js": "/static/js/views/reader.js?v=a11y-1",
+      "/static/js/views/settings.js": "/static/js/views/settings.js?v=a11y-1",
+      "/static/js/ws.js": "/static/js/ws.js?v=a11y-1"
+    }
+  }
+  </script>
 </head>
 <body>
   <header>
-    <strong>Comack Reader</strong>
+    <h1>Comack Reader</h1>
     <select id="deviceSelect" aria-label="Device"></select>
     <select id="arcSelect" aria-label="Story arc"></select>
-    <a href="/">← Home</a>
+    <a href="/" class="touch-target">← Home</a>
   </header>
 
   <main>
-    <div id="empty" class="empty" hidden>No issues yet.</div>
+    <div id="empty" class="empty" role="status" hidden>No issues yet.</div>
     <div id="reader" hidden>
       <div class="arc" style="margin-bottom:12px">
         <h2 id="arcTitle"></h2>
         <p id="arcMeta"></p>
         <div id="arcBible"></div>
       </div>
-      <div class="view" style="margin-bottom:8px">
-        <button id="viewEink" title="What the e-ink display shows">E-ink</button>
-        <button id="viewColor" title="The page before halftoning">Colour</button>
+      <div class="view" style="margin-bottom:8px" role="group" aria-label="Page rendering">
+        <button id="viewEink" type="button" title="What the e-ink display shows">E-ink</button>
+        <button id="viewColor" type="button" title="The page before halftoning">Colour</button>
       </div>
       <div class="page"><img id="page" alt=""></div>
       <div class="panels" id="panels" style="margin-top:12px" aria-label="Raw panel art"></div>
-      <div class="nav" style="margin-top:12px">
+      <nav class="nav" style="margin-top:12px" aria-label="Issues">
         <div class="group">
-          <button id="prevArc" title="Previous arc">« Arc</button>
-          <button id="prev" title="Previous issue (←)">‹ Prev</button>
+          <button id="prevArc" type="button" aria-label="Previous arc" title="Previous arc">« Arc</button>
+          <button id="prev" type="button" aria-label="Previous issue" title="Previous issue (←)">‹ Prev</button>
         </div>
-        <div class="issue mono" id="issueLabel"></div>
+        <div class="issue mono" id="issueLabel" aria-live="polite"></div>
         <div class="group">
-          <button id="next" title="Next issue (→)">Next ›</button>
-          <button id="nextArc" title="Next arc">Arc »</button>
+          <button id="next" type="button" aria-label="Next issue" title="Next issue (→)">Next ›</button>
+          <button id="nextArc" type="button" aria-label="Next arc" title="Next arc">Arc »</button>
         </div>
-      </div>
-      <div class="chips" id="chips" style="margin-top:12px"></div>
+      </nav>
+      <div class="chips" id="chips" style="margin-top:12px" role="group" aria-label="Issues in this arc"></div>
     </div>
   </main>
 
-  <script type="module" src="/static/js/views/reader.js"></script>
+  <script type="module" src="/static/js/views/reader.js?v=a11y-1"></script>
 
 </body>
 </html>

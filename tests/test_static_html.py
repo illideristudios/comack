@@ -1,0 +1,224 @@
+"""Static checks on the web UI shell: cache busting, the shared stylesheet,
+mechanical accessibility of the HTML, and colour-token contrast.
+
+Static ES modules are served without Cache-Control, so a returning browser can
+mix old and new modules. Every local asset is therefore stamped with ONE
+version tag: `?v=TAG` on the script/link tags and an import map that rewrites
+every module under /static/js/ to the same `?v=TAG` URL (so relative imports
+inside the modules need no tag of their own and can never disagree).
+"""
+import json
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+
+STATIC = Path(__file__).resolve().parent.parent / "server" / "web" / "static"
+PAGES = ("index.html", "reader.html")
+VOID = {"meta", "link", "input", "img", "br", "hr", "source"}
+CONTROLS = {"input", "select", "textarea"}
+
+
+class Page(HTMLParser):
+    """Collects every element (tag, attrs, text) in document order."""
+
+    def __init__(self, html: str):
+        super().__init__(convert_charrefs=True)
+        self.elements: list[dict] = []
+        self._open: list[dict] = []
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        node = {"tag": tag, "attrs": dict(attrs), "text": "",
+                "ancestors": [e["tag"] for e in self._open]}
+        self.elements.append(node)
+        if tag not in VOID:
+            self._open.append(node)
+
+    def handle_endtag(self, tag):
+        while self._open:
+            if self._open.pop()["tag"] == tag:
+                break
+
+    def handle_data(self, data):
+        for node in self._open:
+            node["text"] += data
+
+    def all(self, *tags):
+        return [e for e in self.elements if e["tag"] in tags]
+
+
+def load(name: str) -> Page:
+    return Page((STATIC / name).read_text(encoding="utf-8"))
+
+
+def local_asset_urls(page: Page) -> list[str]:
+    urls = [e["attrs"].get("src") for e in page.all("script")]
+    urls += [e["attrs"].get("href") for e in page.all("link")]
+    return [u for u in urls if u and u.startswith("/static/")]
+
+
+def import_map(page: Page) -> dict:
+    maps = [e for e in page.all("script") if e["attrs"].get("type") == "importmap"]
+    assert len(maps) == 1, "each page needs exactly one <script type=importmap>"
+    return json.loads(maps[0]["text"])["imports"]
+
+
+def version_tags(page: Page) -> set[str]:
+    urls = local_asset_urls(page) + list(import_map(page).values())
+    return {url.partition("?v=")[2] for url in urls}
+
+
+def module_urls() -> set[str]:
+    return {"/static/" + p.relative_to(STATIC).as_posix() for p in (STATIC / "js").rglob("*.js")}
+
+
+# ── cache busting ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", PAGES)
+def test_every_local_asset_reference_carries_a_version_tag(name):
+    urls = local_asset_urls(load(name))
+    assert urls, "expected local script/link references"
+    untagged = [u for u in urls if not re.search(r"\?v=[\w.-]+$", u)]
+    assert not untagged, f"{name}: add ?v=<version> to {untagged}"
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_import_map_versions_every_module(name):
+    imports = import_map(load(name))
+    missing = sorted(module_urls() - imports.keys())
+    assert not missing, (
+        f"{name}: add these modules to the import map (in BOTH pages): {missing}")
+    for key, target in imports.items():
+        assert target.partition("?v=")[0] == key, f"{name}: {key} must map to itself plus ?v="
+        assert (STATIC.parent.parent.parent / key.lstrip("/").replace("static/", "server/web/static/", 1)).is_file(), \
+            f"{name}: import map lists a module that does not exist: {key}"
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_import_map_comes_before_the_first_module_script(name):
+    scripts = load(name).all("script")
+    kinds = [s["attrs"].get("type") for s in scripts]
+    assert "module" in kinds
+    assert kinds.index("importmap") < kinds.index("module")
+
+
+def test_one_version_tag_everywhere():
+    tags = set().union(*(version_tags(load(name)) for name in PAGES))
+    assert len(tags) == 1 and "" not in tags, f"version tags disagree: {sorted(tags)}"
+
+
+def test_modules_do_not_tag_their_own_imports():
+    """A `?v=` inside a module's import would bypass the import map and load
+    a second copy of that module (two auth states, two sockets)."""
+    offenders = []
+    for path in (STATIC / "js").rglob("*.js"):
+        for spec in re.findall(r"""(?:from|import)\s*\(?\s*['"]([^'"]+)['"]""", path.read_text(encoding="utf-8")):
+            if "?" in spec:
+                offenders.append(f"{path.name}: {spec}")
+    assert not offenders, offenders
+
+
+# ── shared stylesheet ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", PAGES)
+def test_both_pages_load_the_shared_stylesheet(name):
+    hrefs = [u.partition("?")[0] for u in local_asset_urls(load(name))]
+    assert "/static/css/app.css" in hrefs
+
+
+def css() -> str:
+    return (STATIC / "css" / "app.css").read_text(encoding="utf-8")
+
+
+def tokens() -> dict[str, str]:
+    return dict(re.findall(r"(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", css()))
+
+
+def test_stylesheet_honours_reduced_motion_and_shows_focus():
+    sheet = css()
+    assert "prefers-reduced-motion: reduce" in sheet
+    assert ":focus-visible" in sheet
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_pages_do_not_redeclare_colour_tokens(name):
+    """The two pages used to carry two palettes; app.css is the only source."""
+    styles = "".join(e["text"] for e in load(name).all("style"))
+    assert not re.search(r"--[\w-]+\s*:\s*#", styles), f"{name}: move colour tokens to css/app.css"
+
+
+def _luminance(hex_colour: str) -> float:
+    channels = [int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def contrast(a: str, b: str) -> float:
+    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("text,surface", [
+    ("--text", "--ink"), ("--text", "--ink-2"), ("--text", "--ink-3"),
+    ("--fog", "--ink"), ("--fog", "--ink-2"), ("--fog", "--ink-3"),
+    ("--mist", "--ink-3"), ("--accent-soft", "--ink-2"),
+    ("--on-accent", "--accent-strong"), ("--on-accent", "--accent-hover"),
+    ("--on-paper-muted", "--paper"), ("--ink", "--paper"),
+    ("--danger-text", "--ink-2"), ("--ok-text", "--ink-2"), ("--hold-text", "--ink-2"),
+])
+def test_text_tokens_meet_wcag_aa_contrast(text, surface):
+    palette = tokens()
+    ratio = contrast(palette[text], palette[surface])
+    assert ratio >= 4.5, f"{text} on {surface} is {ratio:.2f}:1"
+
+
+# ── mechanical accessibility of the static markup ──────────────────────────
+
+@pytest.mark.parametrize("name", PAGES)
+def test_every_form_control_has_a_label(name):
+    page = load(name)
+    labelled_ids = {e["attrs"].get("for") for e in page.all("label")}
+    for control in page.all(*CONTROLS):
+        attrs = control["attrs"]
+        named = (attrs.get("aria-label") or attrs.get("aria-labelledby")
+                 or attrs.get("id") in labelled_ids or "label" in control["ancestors"])
+        assert named, f"{name}: <{control['tag']} id={attrs.get('id')}> has no label"
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_every_button_and_link_has_an_accessible_name(name):
+    for node in load(name).all("button", "a"):
+        name_text = node["attrs"].get("aria-label") or node["text"].strip()
+        assert name_text, f"{name}: <{node['tag']} id={node['attrs'].get('id')}> has no name"
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_every_image_has_an_alt_attribute(name):
+    for img in load(name).all("img"):
+        assert "alt" in img["attrs"], f"{name}: <img id={img['attrs'].get('id')}> needs alt"
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_pages_declare_language_viewport_and_a_main_landmark(name):
+    page = load(name)
+    assert page.all("html")[0]["attrs"].get("lang")
+    assert any("width=device-width" in (m["attrs"].get("content") or "") for m in page.all("meta"))
+    assert len(page.all("main")) == 1
+
+
+def test_live_regions_are_announced():
+    by_id = {e["attrs"].get("id"): e["attrs"] for e in load("index.html").elements}
+    for region in ("connectionStatus", "settingsNotices", "stealthQueueAlert"):
+        assert by_id[region].get("role") == "status" or by_id[region].get("aria-live"), region
+
+
+def test_nav_buttons_are_not_a_half_built_tablist():
+    """aria-selected on plain buttons is invalid; the nav marks the current
+    view with aria-current instead of claiming the tabs pattern."""
+    page = load("index.html")
+    assert not [e for e in page.elements if e["attrs"].get("role") == "tablist"]
+    views = [e for e in page.all("button") if "data-view" in e["attrs"]]
+    assert views and all("aria-selected" not in e["attrs"] for e in views)
+    assert [e["attrs"].get("aria-current") for e in views].count("page") == 1
