@@ -27,6 +27,11 @@ router = APIRouter(prefix="/api/config/test")
 
 PROBE_TIMEOUT_S = 5.0
 
+# What "the endpoint could not be reached" looks like: transport/protocol
+# failures, socket errors and URLs httpx cannot parse. Anything else raised
+# inside a probe is a bug in the probe and is reported as such (_internal_error).
+UNREACHABLE_ERRORS = (httpx.HTTPError, httpx.InvalidURL, OSError)
+
 # Per-request override keys and the settings fields they shadow, so a probe
 # either uses what was typed in the UI or the current configuration.
 LLM_OVERRIDES = {"url": "LLM_URL", "model": "LLM_MODEL", "api_key": "LLM_API_KEY"}
@@ -98,6 +103,16 @@ def _unreachable(result: Dict[str, Any], error: Exception) -> Dict[str, Any]:
     return result
 
 
+def _internal_error(result: Dict[str, Any], error: Exception) -> Dict[str, Any]:
+    """A probe never answers 500, but a programming error must not pass for a
+    dead endpoint either: log it in full and report it under its own key."""
+    logger.exception("Connection probe failed internally: %r", error)
+    result["ok"] = False
+    result["detail"]["internal_error"] = repr(error)
+    result["message"] = "The connection test itself failed (a server-side error, not your endpoint); see the server log."
+    return result
+
+
 @router.post("/llm")
 async def test_llm(overrides: Dict[str, Any] = Body(default={})):
     """Probe an OpenAI-compatible chat endpoint: reachability plus, when the
@@ -126,8 +141,10 @@ async def test_llm(overrides: Dict[str, Any] = Body(default={})):
                 result["message"] = f"Reachable; model '{model}' is available."
             else:  # llama.cpp-style servers ignore the model name, so warn rather than fail
                 result["detail"]["note"] = "Model not in the endpoint's list — servers like llama.cpp ignore the name; verify it."
-    except Exception as error:
+    except UNREACHABLE_ERRORS as error:
         result = _unreachable(result, error)
+    except Exception as error:
+        result = _internal_error(result, error)
     return result
 
 
@@ -170,8 +187,10 @@ async def test_image(overrides: Dict[str, Any] = Body(default={})):
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
             resp = await _http_get(probe_url, headers)
             return _find(resp, result)
-        except Exception as error:
+        except UNREACHABLE_ERRORS as error:
             return _unreachable(result, error)
+        except Exception as error:
+            return _internal_error(result, error)
     result = {"ok": False, "message": "", "detail": {}}
     try:
         detail = _local_image_detail()
