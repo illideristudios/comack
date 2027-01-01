@@ -1,25 +1,30 @@
 /**
- * Reader page logic — a faithful port of the original inline reader script
- * onto the shared api module (so /api/arcs works under optional WEB_TOKEN),
- * keeping the existing markup, navigation, and hash deep-linking intact.
+ * Reader page: arcs and issues with hash deep-linking (/reader#12). Navigation
+ * rules live in reader-model.js; this module renders and wires the DOM.
  * Arcs carry their owning device, so the header's device select scopes the
  * bookshelf to one room; the select hides itself for single-device libraries.
  */
-import { apiJson } from '../api.js';
+import { apiJson, ApiError } from '../api.js';
 import { arcBibleDetails } from '../arc-bible.js';
 import { bindLightbox } from '../lightbox.js';
+import {
+  arcStep, buildIssues, clampIndex, indexOfIssue, keyTarget, parseIssueHash, visibleArcs,
+} from '../reader-model.js';
+import { wireTokenChallenge } from '../token-prompt.js';
 
 const $ = (id) => document.getElementById(id);
 let arcs = [], issues = [], at = 0, color = false;
 let deviceNames = {};      // device id -> user-visible name (from /api/devices)
 let deviceFilter = null;   // device id or null = all devices
 
-const visibleArcs = () => (deviceFilter ? arcs.filter((a) => a.device_id === deviceFilter) : arcs);
+const scopedArcs = () => visibleArcs(arcs, deviceFilter);
 
 function show(k) {
-  at = Math.max(0, Math.min(issues.length - 1, k));
+  const index = clampIndex(k, issues.length);
+  if (index < 0) return;   // nothing loaded (yet): buttons and keys are no-ops
+  at = index;
   const c = issues[at], arc = c.arc;
-  const scoped = visibleArcs();
+  const scoped = scopedArcs();
   const base = `/api/comics/${c.issue_number}`;
   const page = $('page');
   page.onerror = color ? () => { page.onerror = null; page.src = `${base}/png`; page.className = 'eink'; } : null;
@@ -58,29 +63,52 @@ function show(k) {
     b.textContent = `#${ac.series_issue}`;
     b.title = ac.title;
     b.className = ac.issue_number === c.issue_number ? 'on' : '';
-    b.onclick = () => show(issues.findIndex((x) => x.issue_number === ac.issue_number));
+    b.onclick = () => showIssue(ac.issue_number);
     return b;
   }));
   history.replaceState(null, '', `#${c.issue_number}`);
 }
 
+/** Open a specific issue if it is on the shelf; an unknown number changes nothing. */
+function showIssue(issueNumber) {
+  const k = indexOfIssue(issues, issueNumber);
+  if (k >= 0) show(k);
+}
+
 // Jump to the first issue of an arc
-const toArc = (arc) => show(issues.findIndex((c) => c.arc === arc));
-const arcStep = (d) => toArc(visibleArcs()[visibleArcs().indexOf(issues[at].arc) + d]);
+const toArc = (arc) => { if (arc) show(issues.findIndex((c) => c.arc === arc)); };
+const stepArc = (d) => {
+  const k = arcStep(scopedArcs(), issues, at, d);
+  if (k >= 0) show(k);
+};
+
+// ── page states: loading, empty, failed (all in #empty) or the reader ──────
+function showMessage(...children) {
+  $('empty').replaceChildren(...children);
+  $('empty').hidden = false;
+  $('reader').hidden = true;
+}
+
+function showError(e) {
+  const reason = e instanceof ApiError
+    ? (e.status === 401 ? 'This server needs its access token.' : e.errorLines().join(' \u2014 '))
+    : 'The server did not answer.';
+  const retry = Object.assign(document.createElement('button'), { textContent: 'Retry' });
+  retry.onclick = boot;
+  showMessage(
+    Object.assign(document.createElement('p'), { textContent: `Could not load the comics. ${reason}` }),
+    retry);
+}
 
 // Rebuild the bookshelf for the chosen device (or all), then open its last
 // issue — or the deep-linked one when it survives the filter.
 function applyDeviceFilter(wantIssue) {
-  issues = visibleArcs().flatMap((arc) => arc.comics.map((c) => ({ ...c, arc })));
-  $('arcSelect').replaceChildren(...visibleArcs().map((a) => new Option(`${a.title} (${a.comics.length})`, a.id)));
-  if (!issues.length) {
-    $('empty').hidden = false;
-    $('reader').hidden = true;
-    return;
-  }
+  issues = buildIssues(scopedArcs());
+  $('arcSelect').replaceChildren(...scopedArcs().map((a) => new Option(`${a.title} (${a.comics.length})`, a.id)));
+  if (!issues.length) { showMessage('No issues yet.'); return; }
   $('empty').hidden = true;
   $('reader').hidden = false;
-  const k = wantIssue ? issues.findIndex((c) => c.issue_number === wantIssue) : -1;
+  const k = indexOfIssue(issues, wantIssue);
   show(k >= 0 ? k : issues.length - 1);
 }
 
@@ -88,6 +116,7 @@ function populateDeviceSelect() {
   const ids = [...new Set(arcs.map((a) => a.device_id))];
   const select = $('deviceSelect');
   if (ids.length <= 1) { select.hidden = true; return; }   // one room: a filter would be noise
+  select.hidden = false;
   select.replaceChildren(
     new Option(`All devices (${arcs.length})`, ''),
     ...ids.map((id) => new Option(`${deviceNames[id] ?? id} (${arcs.filter((a) => a.device_id === id).length})`, id)));
@@ -101,27 +130,40 @@ export async function initReader() {
   ]);
   deviceNames = Object.fromEntries((registry.devices ?? []).map((d) => [d.id, d.name]));
   arcs = allArcs.filter((a) => a.comics.length);
-  if (!arcs.length) { $('empty').hidden = false; return; }
   populateDeviceSelect();
-  applyDeviceFilter(parseInt(location.hash.slice(1), 10) || undefined);
+  applyDeviceFilter(parseIssueHash(location.hash));
 }
 
+/** Load with a visible loading state; a failure says so and offers Retry. */
+async function boot() {
+  showMessage('Loading\u2026');
+  try {
+    await initReader();
+  } catch (e) {
+    console.error('reader failed to load:', e);
+    showError(e);
+  }
+}
+
+const lightboxOpen = () => document.querySelector('[role="dialog"][aria-label="Image preview"]')?.style.display === 'flex';
+
+wireTokenChallenge();   // a 401 asks for the WEB_TOKEN instead of leaving a blank page
 $('viewEink').onclick = () => { color = false; show(at); };
 $('viewColor').onclick = () => { color = true; show(at); };
 $('prev').onclick = () => show(at - 1);
 $('next').onclick = () => show(at + 1);
-$('prevArc').onclick = () => arcStep(-1);
-$('nextArc').onclick = () => arcStep(1);
+$('prevArc').onclick = () => stepArc(-1);
+$('nextArc').onclick = () => stepArc(1);
 $('deviceSelect').onchange = (e) => {
   deviceFilter = e.target.value || null;
   applyDeviceFilter();
 };
 $('arcSelect').onchange = (e) => toArc(arcs.find((a) => String(a.id) === e.target.value));
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'SELECT') return;
-  if (e.key === 'ArrowLeft') show(at - 1);
-  else if (e.key === 'ArrowRight') show(at + 1);
-  else if (e.key === 'Home') show(0);
-  else if (e.key === 'End') show(issues.length - 1);
+  const k = keyTarget(e, at, issues.length, { lightboxOpen: lightboxOpen() });
+  if (k !== null) show(k);
 });
-initReader();
+// Editing the hash or using Back/Forward opens that issue (show() itself uses
+// replaceState, which does not fire hashchange).
+window.addEventListener('hashchange', () => showIssue(parseIssueHash(location.hash)));
+boot();

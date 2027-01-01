@@ -3,13 +3,71 @@
  * previews, sneaky-mode radar, mined story elements, prompt debug log, and
  * the speech simulator. The DOM lives in index.html (#view-dashboard).
  */
-import { apiJson } from '../api.js';
+import { apiJson, ApiError } from '../api.js';
 import { arcBibleDetails } from '../arc-bible.js';
 import { el, fmtTime } from '../dom.js';
 import { bindLightbox } from '../lightbox.js';
-import { onEvent } from '../ws.js';
+import { noteCountLabel, pushNote, seedNotes } from '../notes.js';
+import { createPoller, interpolateSilence, switchOnConnection } from '../poller.js';
+import { onConnectionStatus, onEvent, send } from '../ws.js';
 
 const $ = (id) => document.getElementById(id);
+
+// ── Action feedback: busy buttons and non-blocking notices ────────────────
+/** What went wrong, in the server's words when it gave any. */
+export function errorText(e) {
+  if (e instanceof ApiError) return e.errorLines().join(' \u2014 ');
+  return e?.message ?? String(e);
+}
+
+const NOTICE_DWELL_MS = 8000;
+const NOTICE_KINDS = {
+  error: 'bg-red-950/95 border-red-800 text-red-200',
+  info: 'bg-[var(--ink-3)] border-[var(--line)] text-[var(--paper)]',
+};
+let noticeRegion = null;
+const BUSY_CLASS = 'opacity-60';
+
+function notify(text, kind = 'error') {
+  if (!noticeRegion) {
+    noticeRegion = el('div', {
+      class: 'fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm',
+      role: 'status', 'aria-live': 'polite',
+    });
+    document.body.append(noticeRegion);
+  }
+  const notice = el('div', { class: `text-sm px-3 py-2 rounded-lg border shadow-lg ${NOTICE_KINDS[kind]}` }, text);
+  noticeRegion.append(notice);
+  setTimeout(() => notice.remove(), NOTICE_DWELL_MS);
+}
+
+const reportFailure = (e, action) => notify(`${action} failed \u2014 ${errorText(e)}`);
+
+/**
+ * Runs `fn` with `button` disabled and aria-busy, so a slow action (a comic
+ * takes minutes) cannot be double-fired and does not look dead. Failures go
+ * to `onError(error, action)` rather than escaping as an unhandled rejection;
+ * `action` is the button's own label, so the notice says what failed.
+ */
+export async function withBusy(button, fn, { busyLabel, onError = reportFailure } = {}) {
+  if (button.disabled) return undefined;
+  const label = button.textContent;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.classList?.add(BUSY_CLASS);
+  if (busyLabel) button.textContent = busyLabel;
+  try {
+    return await fn();
+  } catch (e) {
+    onError(e, label.trim());
+    return undefined;
+  } finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    button.classList?.remove(BUSY_CLASS);
+    if (busyLabel) button.textContent = label;
+  }
+}
 
 export function setConnectionBadge(state) {
   const badge = $('connectionStatus');
@@ -49,8 +107,28 @@ function showButtonPress(button) {
   }, PRESS_CHIP_DWELL_MS);
 }
 
+// The server's word arrives on events and every few seconds over PING/PONG;
+// between those the silence countdown advances locally (interpolateSilence).
+const STATUS_STALE_SECONDS = 15;   // past this the local countdown is a guess: freeze it
+let lastStatus = null;
+let lastStatusAt = 0;
+
+function renderSilence(status) {
+  $('currentSilence').innerText = status.current_silence_seconds.toFixed(1);
+  $('reqSilence').innerText = status.required_silence_seconds.toFixed(0);
+  $('silenceProgressBar').style.width = `${status.silence_progress_pct}%`;
+}
+
+function tickSilence() {
+  if (!lastStatus) return;
+  const age = (Date.now() - lastStatusAt) / 1000;
+  if (age <= STATUS_STALE_SECONDS) renderSilence(interpolateSilence(lastStatus, age));
+}
+
 function updateSneakyStatus(status) {
   if (!status) return;
+  lastStatus = status;
+  lastStatusAt = Date.now();
 
   const vad = $('vadIndicator');
   if (status.is_speaking) {
@@ -62,9 +140,7 @@ function updateSneakyStatus(status) {
   }
 
   $('sneakyCard').classList.toggle('hidden', !status.required_silence_seconds);
-  $('currentSilence').innerText = status.current_silence_seconds.toFixed(1);
-  $('reqSilence').innerText = status.required_silence_seconds.toFixed(0);
-  $('silenceProgressBar').style.width = `${status.silence_progress_pct}%`;
+  renderSilence(status);
 
   const alert = $('stealthQueueAlert');
   const badge = $('sneakyBadge');
@@ -197,19 +273,35 @@ function refreshComicImage(data) {
   window.dispatchEvent(new CustomEvent('comics-changed'));
 }
 
-function addTranscriptItem(item) {
+// Room notes render from a capped, newest-first array (notes.js).
+let notes = [];
+
+const noteNode = (item) => el('div', { class: 'p-3 rounded-xl bg-[var(--ink)]/80 border border-[var(--line)]' },
+  el('div', { class: 'text-[var(--paper)] leading-snug' }, item.scrambled_text),
+  el('div', { class: 'text-[11px] text-[var(--fog)] mt-1.5' },
+    `${fmtTime(item.timestamp)} · ${Number(item.duration_seconds ?? 0).toFixed(1)}s`));
+
+function renderNotes() {
+  if (!notes.length) return;   // keep the "waiting for chatter" placeholder
   const list = $('transcriptList');
-  if (list.dataset.empty === 'true') list.replaceChildren();
   list.dataset.empty = 'false';
-  const count = $('transcriptCount');
-  if (count) {
-    const n = list.children.length;
-    count.textContent = n === 1 ? '1 note' : `${n} notes`;
+  list.replaceChildren(...notes.map(noteNode));
+  $('transcriptCount').textContent = noteCountLabel(notes.length);
+}
+
+function addTranscriptItem(item) {
+  notes = pushNote(notes, item);
+  renderNotes();
+}
+
+// A reload must not blank the list while unconsumed notes exist server-side.
+async function loadRecentNotes() {
+  try {
+    notes = seedNotes(await apiJson('/api/transcripts/recent'), notes);
+    renderNotes();
+  } catch (e) {
+    console.error('Error loading recent notes:', e);
   }
-  list.prepend(el('div', { class: 'p-3 rounded-xl bg-[var(--ink)]/80 border border-[var(--line)]' },
-    el('div', { class: 'text-[var(--paper)] leading-snug' }, item.scrambled_text),
-    el('div', { class: 'text-[11px] text-[var(--fog)] mt-1.5' },
-      `${fmtTime(item.timestamp)} · ${item.duration_seconds.toFixed(1)}s`)));
 }
 
 async function loadPrompts() {
@@ -245,53 +337,83 @@ async function simulateSpeech() {
   const input = $('simInput');
   const text = input.value.trim();
   if (!text) return;
+  await apiJson('/api/test/simulate_speech', { method: 'POST', json: { text, duration: 3.2 } });
+  input.value = '';
+}
+
+async function forceReveal() {
+  const result = await apiJson('/api/comics/force_reveal', { method: 'POST' });
+  if (result.status === 'none_pending') notify(result.message, 'info');
+}
+
+async function fetchStatus() {
   try {
-    await apiJson('/api/test/simulate_speech', { method: 'POST', json: { text, duration: 3.2 } });
-    input.value = '';
-  } catch (e) {
-    alert('Error simulating speech: ' + e);
-  }
+    const data = await apiJson('/api/status');
+    updateSneakyStatus(data.sneaky);
+  } catch { /* transient; the badge already shows connection state */ }
+}
+
+const PING_MS = 5000;             // sneaky status over the open socket
+const STATUS_FALLBACK_MS = 5000;  // GET /api/status, only while the socket is down
+const SILENCE_TICK_MS = 1000;     // local countdown, no network
+const DEVICES_SAFETY_MS = 30000;  // events drive device refreshes; this catches a missed one
+const PROMPTS_MS = 5000;          // only while "Recent model calls" is open
+
+// Every timer is a poller: suspended while the tab is hidden, one catch-up
+// fire when it returns.
+function startLiveStatus() {
+  const requestStatus = () => send({ cmd: 'PING' });
+  onEvent('PONG', (data) => updateSneakyStatus(data.sneaky_status));
+  switchOnConnection(onConnectionStatus, {
+    connected: createPoller(requestStatus, PING_MS),
+    disconnected: createPoller(fetchStatus, STATUS_FALLBACK_MS),
+  });
+  createPoller(tickSilence, SILENCE_TICK_MS).start();
+  return requestStatus;
+}
+
+function startPromptLog() {
+  const panel = $('promptList').closest('details');
+  const poller = createPoller(loadPrompts, PROMPTS_MS);
+  const sync = () => (panel.open ? poller.start({ immediate: true }) : poller.stop());
+  panel.addEventListener('toggle', sync);
+  sync();
+  if (!panel.open) loadPrompts();   // once, so the collapsed header's call count is real
 }
 
 export function initDashboard() {
+  const requestStatus = startLiveStatus();
+  const devices = createPoller(loadDevices, DEVICES_SAFETY_MS).start({ immediate: true });
+
   onEvent('INIT_SNAPSHOT', (data) => {
     updateSneakyStatus(data.sneaky_status);
     if (data.current_comic) updateComic(data.current_comic);
-    loadDevices();
+    devices.poke();
   });
   onEvent('SNEAKY_COMIC_REFRESH', (data) => {
     previewEpoch += 1;
     // The house viewer mirrors the default device's display; another room's
     // reveal must not relabel it (its own card updates via loadDevices).
     if (!data.device_id || data.device_id === 'default') refreshComicImage(data);
-    loadDevices();
+    devices.poke();
+    requestStatus();   // the held issue is out: clear "Holding" without waiting for the next ping
   });
-  onEvent('NEW_COMIC_QUEUED', (data) => updateSneakyStatus(data.status));
+  onEvent('NEW_COMIC_QUEUED', (data) => {
+    updateSneakyStatus(data.status);
+    devices.poke();
+  });
   onEvent('NEW_TRANSCRIPT', (data) => addTranscriptItem(data.transcript));
   onEvent('BUTTON_PRESSED', (data) => showButtonPress(data.button));
 
-  // Polling heartbeat for the silence timer (covers ws gaps)
-  setInterval(async () => {
-    try {
-      const data = await apiJson('/api/status');
-      updateSneakyStatus(data.sneaky);
-    } catch { /* transient; the badge already shows connection state */ }
-  }, 1000);
+  loadRecentNotes();
+  startPromptLog();
 
-  // The registry's story state moves slower than the silence timer: arcs and
-  // displayed issues refresh on their own cadence.
-  setInterval(loadDevices, 5000);
-  loadDevices();
-
-  setInterval(loadPrompts, 5000);
-  loadPrompts();
-
-  $('sendSim').addEventListener('click', simulateSpeech);
-  $('simInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') simulateSpeech(); });
-  $('generateBtn').addEventListener('click', async () => {
-    try { await apiJson('/api/comics/generate', { method: 'POST' }); } catch (e) { alert('Error triggering generation: ' + e); }
-  });
-  $('forceRevealBtn').addEventListener('click', async () => {
-    try { await apiJson('/api/comics/force_reveal', { method: 'POST' }); } catch (e) { alert('Error forcing reveal: ' + e); }
-  });
+  const sendBtn = $('sendSim');
+  sendBtn.addEventListener('click', () => withBusy(sendBtn, simulateSpeech));
+  $('simInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') withBusy(sendBtn, simulateSpeech); });
+  const generateBtn = $('generateBtn');
+  generateBtn.addEventListener('click', () => withBusy(generateBtn,
+    () => apiJson('/api/comics/generate', { method: 'POST' }), { busyLabel: 'Making a comic\u2026' }));
+  const revealBtn = $('forceRevealBtn');
+  revealBtn.addEventListener('click', () => withBusy(revealBtn, forceReveal));
 }

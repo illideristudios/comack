@@ -27,6 +27,9 @@ const IMAGE_KEYS = ['FLUX_MODEL_ID', 'FLUX_DEVICE', 'FLUX_INFERENCE_STEPS', 'FLU
 // scrubbed out so Finish never persists them into .env.
 const TYPED_LLM_KEYS = ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY'];
 
+/** Whatever a field holds (unset, number, string) as a trimmed string. */
+const trimmed = (value) => String(value ?? '').trim();
+
 export function isPlaceholderValue(value) {
   return typeof value === 'string' && /\byour[-_]/i.test(value);
 }
@@ -43,7 +46,7 @@ export function scrubPresetValues(values) {
 export function nonEmptyImageOverrides(state) {
   const out = {};
   for (const k of IMAGE_KEYS) {
-    const v = String(state[k] ?? '').trim();
+    const v = trimmed(state[k]);
     if (v !== '' && !isPlaceholderValue(v)) out[k] = v;
   }
   return out;
@@ -52,14 +55,14 @@ export function nonEmptyImageOverrides(state) {
 export function buildFinishUpdates(state) {
   const updates = {
     ...(state.preset ? { ...scrubPresetValues(state.presetValues), ...nonEmptyImageOverrides(state) } : {}),
-    LLM_URL: state.LLM_URL.trim(),
-    LLM_MODEL: state.LLM_MODEL.trim(),
-    LLM_API_KEY: state.LLM_API_KEY.trim(),
+    LLM_URL: trimmed(state.LLM_URL),
+    LLM_MODEL: trimmed(state.LLM_MODEL),
+    LLM_API_KEY: trimmed(state.LLM_API_KEY),
     // Image API fields are first-class like Story LLM — not gated on a preset.
-    FLUX_API_URL: state.FLUX_API_URL.trim(),
-    FLUX_API_MODEL: state.FLUX_API_MODEL.trim(),
-    FLUX_API_KEY: state.FLUX_API_KEY.trim(),
-    WHISPER_MODEL_SIZE: state.WHISPER_MODEL_SIZE,
+    FLUX_API_URL: trimmed(state.FLUX_API_URL),
+    FLUX_API_MODEL: trimmed(state.FLUX_API_MODEL),
+    FLUX_API_KEY: trimmed(state.FLUX_API_KEY),
+    WHISPER_MODEL_SIZE: state.WHISPER_MODEL_SIZE ?? 'base.en',
     ONBOARDED: true,
   };
   for (const key of ['LLM_URL', 'LLM_MODEL', 'LLM_API_KEY', 'FLUX_API_URL', 'FLUX_API_KEY']) {
@@ -68,22 +71,30 @@ export function buildFinishUpdates(state) {
   return updates;
 }
 
-export function initOnboarding(config, { onComplete }) {
-  const root = document.getElementById('onboarding-root');
-  const state = {
-    LLM_URL: config.values.LLM_URL ?? '',
-    LLM_MODEL: config.values.LLM_MODEL ?? '',
+/** The wizard's starting state: every key buildFinishUpdates reads, prefilled from saved config. */
+export function initialState(config) {
+  const values = config?.values ?? {};
+  return {
+    LLM_URL: values.LLM_URL ?? '',
+    LLM_MODEL: values.LLM_MODEL ?? '',
     // LLM_API_KEY / FLUX_API_KEY arrive masked when already set;
     // buildFinishUpdates drops the echo so stored keys are never clobbered.
-    LLM_API_KEY: config.values.LLM_API_KEY ?? '',
-    WHISPER_MODEL_SIZE: config.values.WHISPER_MODEL_SIZE ?? 'base.en',
-    FLUX_API_KEY: config.values.FLUX_API_KEY ?? '',
-    FLUX_API_MODEL: config.values.FLUX_API_MODEL ?? '',
+    LLM_API_KEY: values.LLM_API_KEY ?? '',
+    WHISPER_MODEL_SIZE: values.WHISPER_MODEL_SIZE ?? 'base.en',
+    // Prefilled like LLM_URL so an image endpoint already in .env shows up.
+    FLUX_API_URL: values.FLUX_API_URL ?? '',
+    FLUX_API_KEY: values.FLUX_API_KEY ?? '',
+    FLUX_API_MODEL: values.FLUX_API_MODEL ?? '',
     preset: null,
     presetValues: {},      // values the chosen preset would set
     consent: false,
     ...Object.fromEntries(IMAGE_KEYS.map((k) => [k, ''])),
   };
+}
+
+export function initOnboarding(config, { onComplete }) {
+  const root = document.getElementById('onboarding-root');
+  const state = initialState(config);
   let presetsCache = null;
   let step = 0;
 
@@ -92,6 +103,8 @@ export function initOnboarding(config, { onComplete }) {
   const dots = el('div', { class: 'flex items-center justify-center gap-1.5' });
   const backBtn = el('button', { class: 'text-sm mono px-4 py-2 rounded-md border border-gray-700 text-gray-400 hover:border-gray-500' }, 'Back');
   const nextBtn = el('button', { class: 'text-sm mono px-5 py-2 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-bold' }, 'Next');
+  // Save failures show here: the summary box only exists on the last step.
+  const finishError = el('p', { class: 'hidden text-sm text-red-400', role: 'alert' });
   backBtn.addEventListener('click', () => { if (step > 0) { step -= 1; render(); } });
   nextBtn.addEventListener('click', next);
 
@@ -102,6 +115,7 @@ export function initOnboarding(config, { onComplete }) {
           el('span', { class: 'text-lg font-bold tracking-tight text-indigo-300' }, 'Comack setup')),
         dots),
       body,
+      finishError,
       el('div', { class: 'flex items-center justify-between pt-2 border-t border-gray-800' },
         backBtn, nextBtn)));
   root.replaceChildren(shell);
@@ -338,9 +352,9 @@ export function initOnboarding(config, { onComplete }) {
   }
 
   function keyStatus(value) {
-    const trimmed = String(value ?? '').trim();
-    if (!trimmed) return '(empty)';
-    return isMasked(trimmed) ? '(saved)' : '(set)';
+    const text = trimmed(value);
+    if (!text) return '(empty)';
+    return isMasked(text) ? '(saved)' : '(set)';
   }
 
   function summary() {
@@ -351,11 +365,11 @@ export function initOnboarding(config, { onComplete }) {
       ? [row(`preset: ${state.preset}`, nonEmptyOverridesRow() || '(image fields only)')]
       : [];
     return [
-      row('Story API URL', state.LLM_URL.trim() || '(empty — mining off)'),
-      row('Story model', state.LLM_MODEL.trim() || '(empty)'),
+      row('Story API URL', trimmed(state.LLM_URL) || '(empty — mining off)'),
+      row('Story model', trimmed(state.LLM_MODEL) || '(empty)'),
       row('Story API key', keyStatus(state.LLM_API_KEY)),
-      row('Image API URL', state.FLUX_API_URL.trim() || '(empty — local render)'),
-      row('Image model', state.FLUX_API_MODEL.trim() || '(empty)'),
+      row('Image API URL', trimmed(state.FLUX_API_URL) || '(empty — local render)'),
+      row('Image model', trimmed(state.FLUX_API_MODEL) || '(empty)'),
       row('Image API key', keyStatus(state.FLUX_API_KEY)),
       row('WHISPER_MODEL_SIZE', state.WHISPER_MODEL_SIZE),
       ...presetRow,
@@ -381,12 +395,17 @@ export function initOnboarding(config, { onComplete }) {
     render();
   }
 
+  function showFinishError(e) {
+    const err = e instanceof ApiError ? e.errorLines().join(' \u2014 ') : String(e);
+    finishError.textContent = `\u274C Could not save: ${err}`;
+    finishError.classList.remove('hidden');
+  }
+
   async function finish() {
-    const updates = buildFinishUpdates(state);
     nextBtn.disabled = true;
     nextBtn.textContent = 'Saving\u2026';
     try {
-      const body = await apiJson('/api/config', { method: 'PATCH', json: updates });
+      const body = await apiJson('/api/config', { method: 'PATCH', json: buildFinishUpdates(state) });
       step += 1;
       render();
       const summaryBox = document.getElementById('onboarding-summary');
@@ -400,12 +419,12 @@ export function initOnboarding(config, { onComplete }) {
     } catch (e) {
       nextBtn.disabled = false;
       nextBtn.textContent = 'Save & apply';
-      const err = e instanceof ApiError ? e.errorLines().join(' \u2014 ') : String(e);
-      document.getElementById('onboarding-summary')?.replaceChildren(el('p', { class: 'text-sm text-red-400' }, `\u274C ${err}`));
+      showFinishError(e);
     }
   }
 
   function render() {
+    finishError.classList.add('hidden');
     dots.replaceChildren(...STEPS.map((name, i) => el('div', {
       class: `h-1.5 rounded-full transition-all ${i === step ? 'w-6 bg-indigo-500' : i < step ? 'w-1.5 bg-indigo-800' : 'w-1.5 bg-gray-700'}`,
       title: name,
