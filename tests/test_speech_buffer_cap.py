@@ -59,6 +59,15 @@ def test_take_resets_the_dropped_counter():
     assert transcriber.take() is None
 
 
+def test_the_cap_counts_only_speech_held_since_the_last_take():
+    transcriber = Transcriber(max_buffered_seconds=3)
+    fill(transcriber, 3)
+    transcriber.take()
+    fill(transcriber, 3)  # the taken speech no longer counts against the cap
+    assert transcriber.dropped_seconds == 0.0
+    assert len(transcriber.take()[0]) == 3 * len(SECOND)
+
+
 def test_dropping_is_logged_once_per_drain(caplog):
     transcriber = Transcriber(max_buffered_seconds=2)
     with caplog.at_level(logging.WARNING, logger="comack.transcriber"):

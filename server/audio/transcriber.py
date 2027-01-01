@@ -64,9 +64,22 @@ def _get_whisper_model():
             device, compute_type = resolve_whisper_device(settings.WHISPER_DEVICE)
             logger.info(f"Loading faster-whisper model: {settings.WHISPER_MODEL_SIZE} with "
                         f"WHISPER_DEVICE={settings.WHISPER_DEVICE} (device={device}, compute_type={compute_type})")
-            # 2 workers: a trigger check never waits behind a multi-minute batch.
-            _whisper_model = WhisperModel(settings.WHISPER_MODEL_SIZE, device=device,
-                                          compute_type=compute_type, num_workers=2)
+
+            def load(device: str, compute_type: str):
+                # 2 workers: a trigger check never waits behind a multi-minute batch.
+                return WhisperModel(settings.WHISPER_MODEL_SIZE, device=device,
+                                    compute_type=compute_type, num_workers=2)
+
+            try:
+                _whisper_model = load(device, compute_type)
+            except Exception as e:
+                # A GPU that "auto" picked but cannot load (no fast float16, missing CUDA
+                # libraries) gives way to the CPU; an explicit cuda fails as asked.
+                if device == "cpu" or str(settings.WHISPER_DEVICE).strip().lower() != "auto":
+                    raise
+                logger.warning(f"faster-whisper did not load on the GPU ({e}); "
+                               f"WHISPER_DEVICE=auto is using the CPU instead.")
+                _whisper_model = load(*_CPU)
             logger.info("faster-whisper model loaded successfully.")
         except Exception as e:
             logger.warning(f"Could not load faster-whisper: {e}. Falling back to conversational mock/fallback transcriber.")

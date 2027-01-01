@@ -64,12 +64,14 @@ class TestCudaProbe(unittest.TestCase):
 
 
 class TestModelLoading(unittest.TestCase):
-    def load_with(self, device: str, cuda: bool = False):
+    def load_with(self, device: str, cuda: bool = False, cuda_loads: bool = True):
         """Load the model against a fake faster_whisper; returns the WhisperModel calls made."""
         calls = []
 
         def whisper_model(size, **kwargs):
             calls.append((size, kwargs))
+            if kwargs["device"] == "cuda" and not cuda_loads:
+                raise ValueError("Requested float16 compute type, but the target device does not support it")
             return SimpleNamespace(size=size)
 
         fake = SimpleNamespace(WhisperModel=whisper_model)
@@ -80,8 +82,8 @@ class TestModelLoading(unittest.TestCase):
                 patch.object(settings, "WHISPER_DEVICE", device), \
                 patch.object(settings, "WHISPER_MODEL_SIZE", "tiny.en"), \
                 self.assertLogs("comack.transcriber", level="INFO") as logs:
-            model = transcriber._get_whisper_model()
-            self.assertIs(transcriber._get_whisper_model(), model)  # loaded once
+            self.model = transcriber._get_whisper_model()
+            self.assertIs(transcriber._get_whisper_model(), self.model)  # loaded once
         return calls, logs.output
 
     def test_auto_on_a_cpu_only_host_loads_int8_and_is_logged(self):
@@ -93,6 +95,20 @@ class TestModelLoading(unittest.TestCase):
     def test_auto_with_a_gpu_loads_cuda_float16(self):
         calls, _ = self.load_with("auto", cuda=True)
         self.assertEqual(calls, [("tiny.en", {"device": "cuda", "compute_type": "float16", "num_workers": 2})])
+
+    def test_auto_falls_back_to_the_cpu_when_the_gpu_load_fails(self):
+        """A GPU without fast float16, or without the CUDA libraries, still transcribes as it
+        did when 'auto' meant the CPU, rather than leaving the server with no model."""
+        calls, logs = self.load_with("auto", cuda=True, cuda_loads=False)
+        self.assertEqual([(kwargs["device"], kwargs["compute_type"]) for _, kwargs in calls],
+                         [("cuda", "float16"), ("cpu", "int8")])
+        self.assertIsNotNone(self.model)
+        self.assertTrue(any("WARNING" in line and "CPU" in line for line in logs))
+
+    def test_an_explicit_cuda_that_fails_is_not_swapped_for_the_cpu(self):
+        calls, _ = self.load_with("cuda", cuda_loads=False)
+        self.assertEqual([kwargs["device"] for _, kwargs in calls], ["cuda"])
+        self.assertIsNone(self.model)
 
     def test_cuda_and_cpu_keep_their_compute_types(self):
         for device, compute_type in (("cuda", "float16"), ("cpu", "int8")):
