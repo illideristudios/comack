@@ -17,6 +17,19 @@ pub const HANDSHAKE_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 /// Longest client frame header: 2 + 8 (64-bit length) + 4 (mask key).
 pub const MAX_HEADER_LEN: usize = 14;
 
+/// Most bytes of a PCM frame handed to the transport in one write. Both
+/// transports send every write at once (Nagle is off), so a write is a
+/// packet: the block is a third of a device chunk, which fits one TCP
+/// segment on the LAN and inside the tailnet's smaller MTU alike. It lives
+/// on the audio task's stack, so it is no larger than that needs.
+const PCM_BLOCK_BYTES: usize = 1072;
+const _: () =
+    assert!(3 * PCM_BLOCK_BYTES >= MAX_HEADER_LEN + 2 * crate::config::AUDIO_CHUNK_SAMPLES);
+
+/// Room for the largest control frame the server sends: a 2-byte header
+/// and up to 125 bytes of payload.
+const CONTROL_FRAME_BYTES: usize = 128;
+
 /// Frame opcodes used here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -198,28 +211,32 @@ impl<S: TcpStream> WebSocket<S> {
     /// [`WsError::Io`] if the stream fails.
     pub fn send_binary(&mut self, payload: &[u8]) -> Result<(), WsError> {
         self.send_frame(Opcode::Binary, payload)?;
-        self.service_control_frames()
+        self.service_control_frames(&mut [0u8; CONTROL_FRAME_BYTES])
     }
 
     /// Send 16-bit samples, little-endian, as one binary frame, without
-    /// staging the whole chunk in memory.
+    /// staging the whole chunk in memory: the header and samples go out
+    /// packed into full [`PCM_BLOCK_BYTES`] writes.
     ///
     /// # Errors
     /// [`WsError::Io`] if the stream fails.
     pub fn send_pcm(&mut self, pcm: &[i16]) -> Result<(), WsError> {
         let mut header = [0u8; MAX_HEADER_LEN];
-        let n = encode_client_header(Opcode::Binary, pcm.len() * 2, &mut header);
-        self.stream.send_all(&header[..n]).map_err(WsError::Io)?;
-        let mut bytes = [0u8; 512];
-        for block in pcm.chunks(bytes.len() / 2) {
-            for (dst, sample) in bytes.chunks_exact_mut(2).zip(block) {
-                dst.copy_from_slice(&sample.to_le_bytes());
+        let mut filled = encode_client_header(Opcode::Binary, pcm.len() * 2, &mut header);
+        let mut block = [0u8; PCM_BLOCK_BYTES];
+        block[..filled].copy_from_slice(&header[..filled]);
+        for sample in pcm {
+            if filled + 2 > block.len() {
+                self.stream.send_all(&block).map_err(WsError::Io)?;
+                filled = 0;
             }
-            self.stream
-                .send_all(&bytes[..block.len() * 2])
-                .map_err(WsError::Io)?;
+            block[filled..filled + 2].copy_from_slice(&sample.to_le_bytes());
+            filled += 2;
         }
-        self.service_control_frames()
+        self.stream
+            .send_all(&block[..filled])
+            .map_err(WsError::Io)?;
+        self.service_control_frames(&mut block[..CONTROL_FRAME_BYTES])
     }
 
     fn send_frame(&mut self, opcode: Opcode, payload: &[u8]) -> Result<(), WsError> {
@@ -233,21 +250,17 @@ impl<S: TcpStream> WebSocket<S> {
     }
 
     /// Answer a pending ping, notice a close. The server (uvicorn) pings
-    /// every 20 s and drops clients that do not answer.
-    fn service_control_frames(&mut self) -> Result<(), WsError> {
-        let mut incoming = [0u8; 128];
+    /// every 20 s and drops clients that do not answer. The frame is read
+    /// into `incoming`, which the caller lends so the audio path needs no
+    /// second buffer on its stack.
+    fn service_control_frames(&mut self, incoming: &mut [u8]) -> Result<(), WsError> {
         let n = self
             .stream
-            .recv(&mut incoming, Duration::ZERO)
+            .recv(incoming, Duration::ZERO)
             .map_err(WsError::Io)?;
         match parse_server_frame(&incoming[..n]) {
             ServerFrame::Close => Err(WsError::ClosedByServer),
-            ServerFrame::Ping(data) => {
-                let mut pong = [0u8; 125];
-                pong[..data.len()].copy_from_slice(data);
-                let len = data.len();
-                self.send_frame(Opcode::Pong, &pong[..len])
-            }
+            ServerFrame::Ping(data) => self.send_frame(Opcode::Pong, data),
             ServerFrame::Other => Ok(()),
         }
     }
@@ -494,6 +507,41 @@ mod tests {
     }
 
     #[test]
+    fn a_device_chunk_goes_out_in_three_writes() {
+        // 100 ms of audio is 3200 bytes plus the header: three segments'
+        // worth. Every write becomes its own packet on the device (Nagle is
+        // off), so the write count is the packet count.
+        let (c, mut ws) = connected();
+        c.push(Recv::Timeout);
+        let before = c.0.borrow().sends;
+        let pcm = [0x1234i16; crate::config::AUDIO_CHUNK_SAMPLES];
+        ws.send(&pcm).unwrap();
+        assert_eq!(c.0.borrow().sends - before, 3);
+    }
+
+    #[test]
+    fn a_small_chunk_goes_out_in_one_write() {
+        let (c, mut ws) = connected();
+        c.push(Recv::Timeout);
+        let before = c.0.borrow().sends;
+        ws.send(&[1, 2, 3]).unwrap();
+        assert_eq!(
+            c.0.borrow().sends - before,
+            1,
+            "header and samples together"
+        );
+    }
+
+    #[test]
+    fn a_write_failing_mid_chunk_kills_the_session() {
+        let (c, mut ws) = connected();
+        let second_write = c.0.borrow().sends + 1;
+        c.0.borrow_mut().fail_send_at = Some(second_write);
+        let pcm = [7i16; crate::config::AUDIO_CHUNK_SAMPLES];
+        assert_eq!(ws.send(&pcm), Err(WsError::Io(NetError::Io)));
+    }
+
+    #[test]
     fn binary_payloads_are_framed() {
         let (c, mut ws) = connected();
         c.push(Recv::Timeout);
@@ -681,6 +729,27 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn pcm_of_any_length_is_one_intact_frame_in_full_blocks(
+            pcm in proptest::collection::vec(any::<i16>(), 0..4000),
+        ) {
+            let (c, mut ws) = connected();
+            c.push(Recv::Timeout);
+            let before = c.0.borrow().sends;
+            ws.send(&pcm).unwrap();
+            let sent = c.sent();
+            let (opcode, payload, len) = decode_client_frame(&sent);
+            prop_assert_eq!(opcode, 0x2);
+            prop_assert_eq!(len, sent.len(), "exactly one frame, nothing after it");
+            let expected: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+            prop_assert_eq!(payload, expected);
+            prop_assert_eq!(
+                c.0.borrow().sends - before,
+                sent.len().div_ceil(PCM_BLOCK_BYTES),
+                "no write is shorter than it has to be"
+            );
+        }
+
         #[test]
         fn frames_round_trip(len in 0usize..70_000, opcode in prop_oneof![Just(Opcode::Binary), Just(Opcode::Pong)]) {
             let mut h = [0u8; MAX_HEADER_LEN];
