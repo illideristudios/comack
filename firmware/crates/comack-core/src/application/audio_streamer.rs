@@ -308,6 +308,27 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_delivery_does_not_excuse_a_later_session_that_never_delivers() {
+        let uplink = Uplink::default();
+        let mut buf = [0i16; 1];
+        let mut streamer =
+            AudioStreamer::new(mic(&[&[1], &[2], &[3]]), uplink.clone(), &mut buf, config());
+        assert_eq!(streamer.tick(), Duration::from_millis(10), "chunk 1 sent");
+        uplink.0.borrow_mut().fail_send_at = Some(1);
+        assert_eq!(
+            streamer.tick(),
+            Duration::from_millis(10),
+            "the first session was streaming: reconnect straight away"
+        );
+        uplink.0.borrow_mut().fail_send_at = Some(2);
+        assert_eq!(
+            streamer.tick(),
+            Duration::from_secs(2),
+            "the second session never delivered: a failed attempt"
+        );
+    }
+
+    #[test]
     fn reconnects_after_a_dropped_session() {
         let uplink = Uplink::default();
         uplink.0.borrow_mut().fail_send_at = Some(1);

@@ -216,7 +216,7 @@ impl<S: TcpStream> WebSocket<S> {
 
     /// Send 16-bit samples, little-endian, as one binary frame, without
     /// staging the whole chunk in memory: the header and samples go out
-    /// packed into full [`PCM_BLOCK_BYTES`] writes.
+    /// packed into full `PCM_BLOCK_BYTES` writes.
     ///
     /// # Errors
     /// [`WsError::Io`] if the stream fails.
@@ -560,6 +560,25 @@ mod tests {
         let (opcode, payload, _) = decode_client_frame(&sent[first..]);
         assert_eq!(opcode, 0xA);
         assert_eq!(payload, [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_largest_ping_is_answered_in_full_after_a_device_chunk() {
+        // A control payload is at most 125 bytes; the ping is read into the
+        // block the chunk just went out in.
+        let (c, mut ws) = connected();
+        let data: Vec<u8> = (0..125).collect();
+        let mut ping = std::vec![0x89, 125];
+        ping.extend_from_slice(&data);
+        c.push(Recv::Data(ping));
+        ws.send(&[0x1234i16; crate::config::AUDIO_CHUNK_SAMPLES])
+            .unwrap();
+        let sent = c.sent();
+        let (_, _, first) = decode_client_frame(&sent);
+        let (opcode, payload, len) = decode_client_frame(&sent[first..]);
+        assert_eq!(opcode, 0xA);
+        assert_eq!(payload, data);
+        assert_eq!(first + len, sent.len());
     }
 
     #[test]

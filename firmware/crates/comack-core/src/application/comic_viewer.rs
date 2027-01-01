@@ -635,6 +635,32 @@ mod tests {
     }
 
     #[test]
+    fn a_press_during_an_outage_starts_the_backoff_over() {
+        let h = Harness::new(Some(4));
+        let mut buf = frame();
+        let mut viewer = h.viewer(&mut buf);
+        h.server().offline = true;
+        viewer.tick();
+        assert_eq!(poll_times(&h, &mut viewer, 71), [10, 30, 70]);
+        // Still offline: the press brings the next poll forward, and the
+        // waits after it grow from the short one again, not from 120 s.
+        h.buttons.tap(BACK);
+        assert_eq!(poll_times(&h, &mut viewer, 90), [11, 21, 41, 81]);
+    }
+
+    #[test]
+    fn a_server_with_no_comic_yet_is_polled_at_the_normal_cadence() {
+        // "Nothing revealed yet" is an answer, not an outage: backing off
+        // here would delay the first comic by up to the cap.
+        let h = Harness::new(None);
+        let mut buf = frame();
+        let mut viewer = h.viewer(&mut buf);
+        viewer.tick();
+        assert_eq!(poll_times(&h, &mut viewer, 40), [10, 20, 30, 40]);
+        assert_eq!(h.shown(), []);
+    }
+
+    #[test]
     fn a_press_never_postpones_a_poll_that_is_already_due_sooner() {
         let h = Harness::new(Some(4));
         let mut buf = frame();
