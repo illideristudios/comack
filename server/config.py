@@ -323,7 +323,7 @@ def _warn_on_path_vars_in_env_file() -> None:
     """COMACK_DATA_DIR / COMACK_ENV_FILE decide where the env file itself is,
     so writing them in it does nothing: say so once instead of staying silent."""
     misplaced = sorted(name for name in (set(_env_file_vars()) & PROCESS_ENV_ONLY_VARS)
-                       if name not in os.environ)
+                       if not os.environ.get(name, "").strip())  # empty is unset: _path_from_env
     if misplaced:
         logger.warning(
             "%s set in %s is ignored: it is only read from the process environment "

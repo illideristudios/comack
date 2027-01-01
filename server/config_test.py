@@ -97,15 +97,17 @@ def _find(resp: httpx.Response, result: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def _unreachable(result: Dict[str, Any], error: Exception) -> Dict[str, Any]:
-    result["detail"]["reachable"] = False
-    result["detail"]["error"] = repr(error)
-    result["message"] = "Could not reach the endpoint."
-    return result
-
-
 def _redacted(text: str, secret: str) -> str:
     return text.replace(secret, "***") if secret else text
+
+
+def _unreachable(result: Dict[str, Any], error: Exception, secret: str = "") -> Dict[str, Any]:
+    """`secret` (the API key in play) is blanked out: a transport error can
+    quote the header it refused, and the key may be a saved one shown masked."""
+    result["detail"]["reachable"] = False
+    result["detail"]["error"] = _redacted(repr(error), secret)
+    result["message"] = "Could not reach the endpoint."
+    return result
 
 
 def _internal_error(result: Dict[str, Any], error: Exception, secret: str = "") -> Dict[str, Any]:
@@ -150,7 +152,7 @@ async def test_llm(overrides: Dict[str, Any] = Body(default={})):
     api_key = resolved.get("api_key", "").strip()
     # The settings UI shows MASKED for a saved key — probe with the real one.
     if api_key == MASKED:
-        api_key = settings.LLM_API_KEY
+        api_key = settings.LLM_API_KEY.strip()  # as llm.auth_headers sends it
     result: Dict[str, Any] = {"ok": False, "message": "", "detail": {"url": url, "model": model}}
     if not url:
         result["message"] = "No LLM endpoint configured — story mining is disabled until one is set."
@@ -173,7 +175,7 @@ async def test_llm(overrides: Dict[str, Any] = Body(default={})):
             else:  # llama.cpp-style servers ignore the model name, so warn rather than fail
                 result["detail"]["note"] = "Model not in the endpoint's list — servers like llama.cpp ignore the name; verify it."
     except UNREACHABLE_ERRORS as error:
-        result = _unreachable(result, error)
+        result = _unreachable(result, error, api_key)
     except Exception as error:
         result = _internal_error(result, error, api_key)
     return result
@@ -222,7 +224,7 @@ async def test_image(overrides: Dict[str, Any] = Body(default={})):
             resp = await _http_get(probe_url, headers)
             return _find(resp, result)
         except UNREACHABLE_ERRORS as error:
-            return _unreachable(result, error)
+            return _unreachable(result, error, api_key)
         except Exception as error:
             return _internal_error(result, error, api_key)
     result = {"ok": False, "message": "", "detail": {}}

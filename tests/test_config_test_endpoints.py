@@ -271,6 +271,42 @@ class TestApiKeyThatCannotBeSent:
 
 
 @pytest.mark.parametrize("probe", PROBES)
+def test_transport_error_quoting_the_header_never_shows_the_saved_key(
+        client, restore_settings, monkeypatch, caplog, probe):
+    """What h11 really raises for a saved key ending in a space (the image probe
+    sends it untrimmed): the answer must not undo the mask on that key."""
+    async def refuses_header(url, headers=None):
+        raise httpx.LocalProtocolError(f"Illegal header value {headers['Authorization'].encode()!r}")
+
+    monkeypatch.setattr(config_test, "_http_get", refuses_header)
+    url, setting = PROBES[probe]
+    setattr(settings, setting, "sk-saved-zzqq ")
+    with caplog.at_level(0):
+        resp = client.post(f"/api/config/test/{probe}", json={"url": url, "api_key": config_test.MASKED})
+
+    detail = resp.json()["detail"]
+    assert detail["reachable"] is False and "Illegal header value" in detail["error"]
+    assert "zzqq" not in resp.text and "zzqq" not in caplog.text
+
+
+def test_saved_llm_key_is_trimmed_like_the_real_call_before_it_is_judged(client, restore_settings, monkeypatch):
+    """llm.auth_headers trims the key, so a saved one ending in a line break
+    works for real calls: the probe must send the same thing, not reject it."""
+    sent = {}
+
+    async def fake_get(url, headers=None):
+        sent.update(headers or {})
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(config_test, "_http_get", fake_get)
+    settings.LLM_API_KEY = "sk-saved\n"
+    resp = client.post("/api/config/test/llm", json={"url": "http://llm.local:8080", "api_key": config_test.MASKED})
+
+    assert "invalid_field" not in resp.json()["detail"]
+    assert sent["Authorization"] == "Bearer sk-saved"
+
+
+@pytest.mark.parametrize("probe", PROBES)
 def test_internal_probe_error_never_carries_the_key_into_the_log_or_the_answer(
         client, restore_settings, monkeypatch, caplog, probe):
     async def leaky(url, headers=None):

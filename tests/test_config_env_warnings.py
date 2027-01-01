@@ -64,6 +64,16 @@ class TestPathOverridesInTheEnvFile:
 
         assert warnings_about(caplog, "COMACK_DATA_DIR") == []
 
+    def test_exported_empty_counts_as_unset_because_config_ignores_an_empty_value(
+            self, env_file, monkeypatch, no_path_vars_in_process_env, caplog):
+        """`COMACK_DATA_DIR: ${COMACK_DATA_DIR:-}` in a compose file exports it empty."""
+        env_file("COMACK_DATA_DIR=/srv/comack\n")
+        monkeypatch.setenv("COMACK_DATA_DIR", " ")
+        with caplog.at_level(logging.INFO, logger="comack.config"):
+            config.warn_on_unknown_env()
+
+        assert len(warnings_about(caplog, "COMACK_DATA_DIR")) == 1
+
     def test_silent_when_the_env_file_does_not_mention_them(self, env_file, no_path_vars_in_process_env, caplog):
         env_file("PORT=8000\n")
         with caplog.at_level(logging.INFO, logger="comack.config"):
