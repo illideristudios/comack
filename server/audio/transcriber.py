@@ -27,6 +27,7 @@ _BYTES_PER_SECOND = 32000.0  # 16 kHz, 16-bit mono
 # Global reference to faster_whisper model if loaded
 _whisper_model = None
 _model_failed = False
+_auto_gpu = False  # the loaded model is on a GPU that WHISPER_DEVICE=auto picked
 _model_lock = threading.Lock()  # trigger checks and batches load it from different threads
 
 
@@ -54,36 +55,64 @@ def resolve_whisper_device(setting: str) -> Tuple[str, str]:
     return _WHISPER_DEVICES.get(name, _CPU)
 
 
+def _load_model(device: str, compute_type: str):
+    from faster_whisper import WhisperModel
+    # 2 workers: a trigger check never waits behind a multi-minute batch.
+    return WhisperModel(settings.WHISPER_MODEL_SIZE, device=device,
+                        compute_type=compute_type, num_workers=2)
+
+
 def _get_whisper_model():
-    global _whisper_model, _model_failed
+    global _whisper_model, _model_failed, _auto_gpu
     with _model_lock:
         if _whisper_model is not None or _model_failed:
             return _whisper_model
         try:
-            from faster_whisper import WhisperModel
+            import faster_whisper  # noqa: F401 - absent: say so before looking for a GPU
             device, compute_type = resolve_whisper_device(settings.WHISPER_DEVICE)
             logger.info(f"Loading faster-whisper model: {settings.WHISPER_MODEL_SIZE} with "
                         f"WHISPER_DEVICE={settings.WHISPER_DEVICE} (device={device}, compute_type={compute_type})")
-
-            def load(device: str, compute_type: str):
-                # 2 workers: a trigger check never waits behind a multi-minute batch.
-                return WhisperModel(settings.WHISPER_MODEL_SIZE, device=device,
-                                    compute_type=compute_type, num_workers=2)
-
+            auto_gpu = device != "cpu" and str(settings.WHISPER_DEVICE).strip().lower() == "auto"
             try:
-                _whisper_model = load(device, compute_type)
+                _whisper_model = _load_model(device, compute_type)
+                _auto_gpu = auto_gpu
             except Exception as e:
-                # A GPU that "auto" picked but cannot load (no fast float16, missing CUDA
-                # libraries) gives way to the CPU; an explicit cuda fails as asked.
-                if device == "cpu" or str(settings.WHISPER_DEVICE).strip().lower() != "auto":
+                # A GPU that "auto" picked but cannot load (no fast float16) gives way to the
+                # CPU; an explicit cuda fails as asked. Missing CUDA libraries often show only
+                # at the first transcription: see fall_back_to_cpu.
+                if not auto_gpu:
                     raise
                 logger.warning(f"faster-whisper did not load on the GPU ({e}); "
                                f"WHISPER_DEVICE=auto is using the CPU instead.")
-                _whisper_model = load(*_CPU)
+                _whisper_model = _load_model(*_CPU)
+                _auto_gpu = False
             logger.info("faster-whisper model loaded successfully.")
         except Exception as e:
             # What happens to speech now is the selected stage's to say (server/generation/builtin/stt.py).
             logger.warning(f"Could not load faster-whisper: {e}. No Whisper model is available to this server.")
+            _model_failed = True
+            _whisper_model = None
+        return _whisper_model
+
+
+def fall_back_to_cpu(failed_model, error: Exception):
+    """`failed_model` loaded but could not transcribe. The model to try the same audio on
+    instead: a CPU one when WHISPER_DEVICE=auto had picked the GPU (loaded once, and used from
+    now on), else None."""
+    global _whisper_model, _model_failed, _auto_gpu
+    with _model_lock:
+        if _whisper_model is not failed_model:  # another thread's audio met the same failure first
+            return _whisper_model
+        if not _auto_gpu:
+            return None
+        logger.warning(f"faster-whisper cannot transcribe on the GPU ({error}); "
+                       f"WHISPER_DEVICE=auto is using the CPU instead.")
+        _auto_gpu = False
+        try:
+            _whisper_model = _load_model(*_CPU)
+        except Exception as e:
+            logger.warning(f"Could not load faster-whisper on the CPU: {e}. "
+                           f"No Whisper model is available to this server.")
             _model_failed = True
             _whisper_model = None
         return _whisper_model
