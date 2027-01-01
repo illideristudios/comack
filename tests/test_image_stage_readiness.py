@@ -142,6 +142,25 @@ def test_a_settings_or_stage_change_ends_the_back_off(cycles, clock):
     assert len(cycles) == 3
 
 
+@pytest.mark.parametrize("repair", [lambda: setattr(settings, "FLUX_API_URL", "http://image.test"), runtime.reset])
+def test_a_repair_made_while_the_failing_cycle_ran_is_tried_at_once(repair, clock, monkeypatch):
+    connect("studio")
+    ran = []
+
+    async def cycle(device_id):
+        ran.append(device_id)
+        if len(ran) == 1:
+            repair()
+        raise RuntimeError("no comic")
+
+    monkeypatch.setattr(main_module, "_generation_cycle", cycle)
+    tick()
+    tick()
+    assert len(ran) == 2
+    tick()
+    assert len(ran) == 2
+
+
 def test_manual_generation_ignores_the_back_off_and_its_success_ends_it(cycles, clock):
     connect("studio")
     tick()

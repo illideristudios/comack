@@ -229,12 +229,14 @@ def _backing_off(device_id: str) -> bool:
     return _backoff_clock() < backoff.until
 
 
-def _back_off(device_id: str) -> None:
-    """A scheduled cycle failed, perhaps after paying for a script: wait before the next."""
+def _back_off(device_id: str, conditions: Any) -> None:
+    """A scheduled cycle that began under `conditions` failed, perhaps after paying for a script:
+    wait before the next. What was changed while it ran (a render can retry for minutes) did not
+    get its chance yet, so the next pass still counts that as a change."""
     previous = _backoffs.get(device_id)
     failures = previous.failures + 1 if previous else 1
     delay = min(BACKOFF_FIRST_S * 2 ** min(failures - 1, 10), BACKOFF_MAX_S)
-    _backoffs[device_id] = _Backoff(failures, _backoff_clock() + delay, _generation_conditions())
+    _backoffs[device_id] = _Backoff(failures, _backoff_clock() + delay, conditions)
     logger.warning(f"No comic for device '{device_id}' (failure {failures} in a row): the scheduler tries "
                    f"again in {delay / 60:g} min, or as soon as a setting changes.")
 
@@ -258,10 +260,11 @@ async def scheduler_tick(started: float) -> None:
         have = db.count_unprocessed_transcripts(device_id)
         if (not generation_lock.locked() and comic_due(since, have, _lines_wanted(device_id))
                 and not _backing_off(device_id)):
+            conditions = _generation_conditions()
             try:
                 await run_comic_generation_cycle(device_id=device_id)
             except Exception:
-                _back_off(device_id)
+                _back_off(device_id, conditions)
                 raise
 
 
