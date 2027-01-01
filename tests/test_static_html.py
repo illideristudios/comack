@@ -327,3 +327,45 @@ def test_settings_checkboxes_get_a_full_size_target():
     rule = re.search(r"\.check-target\s*\{([^}]*)\}", sheet)
     assert rule and "min-width: var(--touch)" in rule.group(1) and "min-height: var(--touch)" in rule.group(1)
     assert "check-target" in js("views/settings.js")
+
+
+def test_the_focused_wizard_heading_really_gets_no_ring():
+    """The page-wide ring is `:focus-visible` with !important, so an opt-out
+    that is plain `:focus { outline: none }` loses to it and the ring shows."""
+    sheet = css()
+    assert re.search(r":focus-visible\s*\{[^}]*outline:[^;}]*!important", sheet), "the ring this test is about"
+    rule = re.search(r"\[data-step-heading\]:focus-visible\s*\{([^}]*)\}", sheet)
+    assert rule, "opt the step heading out with the same pseudo-class the ring uses"
+    assert re.search(r"outline:\s*none\s*!important", rule.group(1))
+
+
+def test_archive_filters_keep_focus_when_they_redraw():
+    """Every press rebuilds the chips; without a key to find the replacement
+    by, focus drops to <body> (a11y.keepChoiceFocus)."""
+    source = js("views/archive.js")
+    assert "keepChoiceFocus(section, draw)" in source
+    buttons = re.findall(r"el\('button',\s*\{(.*?)\n\s*\},", source, flags=re.S)
+    pressable = [b for b in buttons if "'aria-pressed'" in b]
+    assert len(pressable) == 3, "arc cards, arc chips, device chips"
+    assert all("'data-choice'" in b for b in pressable)
+
+
+def function_body(source: str, name: str) -> str:
+    match = re.search(rf"function {name}\(.*?\n\}}\n", source, flags=re.S)
+    assert match, f"{name}() not found"
+    return match.group(0)
+
+
+def test_a_reveal_pushed_to_a_hidden_tab_loads_nothing_until_it_is_seen():
+    """Everything a SNEAKY_COMIC_REFRESH repaints goes through the visible
+    gate (poller.createVisibleGate), which a hidden tab holds back."""
+    body = function_body(js("views/dashboard.js"), "refreshComicImage")
+    gated = body.split("whenVisible.run(", 1)
+    assert len(gated) == 2, "refreshComicImage must defer its repaint"
+    for fetches in ("showOriginals(", "setActiveIssue(", "comics-changed"):
+        assert fetches not in gated[0] and fetches in gated[1], fetches
+
+
+def test_send_asks_for_fresh_status_straight_away():
+    body = function_body(js("views/dashboard.js"), "simulateSpeech")
+    assert body.index("/api/test/simulate_speech") < body.index("send({ cmd: 'PING' })")

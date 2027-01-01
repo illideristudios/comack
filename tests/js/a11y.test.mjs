@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  announceChanges, ariaPressed, createAnnouncer, focusableIn, progressAttrs, setProgress,
-  trapFocus, wrapTarget,
+  announceChanges, ariaPressed, createAnnouncer, focusableIn, keepChoiceFocus, progressAttrs,
+  setProgress, trapFocus, wrapTarget,
 } from '../../server/web/static/js/a11y.js';
 
 // ── a small stand-in DOM: enough tree, attributes, focus and key events ────
@@ -290,4 +290,45 @@ test('announceChanges speaks a changed state once and never the first reading', 
   report('Hearing talk');
   report('Quiet');
   assert.deepEqual(said, ['Hearing talk', 'Quiet']);
+});
+
+// ── keepChoiceFocus: a redraw must not drop the keyboard user to <body> ────
+
+/** A filter row that, like the archive, rebuilds its chips on every redraw. */
+function chipRow(names) {
+  const { doc, h } = page();
+  const row = h('div', {});
+  const outside = h('button', { id: 'outside' });
+  doc.body.append(row, outside);
+  const redraw = (shown = names) => {
+    for (const chip of [...row.children]) chip.remove();
+    row.append(...shown.map((name) => h('button', { 'data-choice': name })));
+  };
+  redraw();
+  const chip = (name) => row.children.find((c) => c.getAttribute('data-choice') === name);
+  return { doc, row, outside, redraw, chip };
+}
+
+test('the chip that replaces the pressed one takes focus back after a redraw', () => {
+  const { doc, row, redraw, chip } = chipRow(['device:all', 'device:kitchen']);
+  const pressed = chip('device:kitchen');
+  pressed.focus();
+  keepChoiceFocus(row, redraw);
+  assert.notEqual(chip('device:kitchen'), pressed, 'the row really was rebuilt');
+  assert.equal(doc.activeElement, chip('device:kitchen'));
+});
+
+test('a redraw does not pull focus in from elsewhere on the page', () => {
+  const { doc, row, outside, redraw } = chipRow(['device:all', 'device:kitchen']);
+  outside.focus();
+  keepChoiceFocus(row, redraw);   // e.g. a pushed comics-changed refresh
+  assert.equal(doc.activeElement, outside);
+});
+
+test('a focused choice that the redraw removed moves focus nowhere else', () => {
+  const { doc, row, redraw, chip } = chipRow(['arc:all', 'arc:7']);
+  const gone = chip('arc:7');
+  gone.focus();
+  keepChoiceFocus(row, () => redraw(['arc:all']));
+  assert.equal(doc.activeElement, gone, 'no other chip is focused in its place');
 });

@@ -117,9 +117,10 @@
 }
 
 /* A wizard step heading takes focus from script when the step changes, so it
-   is announced; it is not a control and gets no ring. */
-[data-step-heading]:focus {
-  outline: none;
+   is announced; it is not a control and gets no ring. !important because the
+   ring above is: without it the ring shows, clipped by the step's scroll area. */
+[data-step-heading]:focus-visible {
+  outline: none !important;
 }
 
 /* A checkbox keeps its drawn size; the label wrapped around it is the

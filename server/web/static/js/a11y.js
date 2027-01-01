@@ -4,6 +4,7 @@
  *   createAnnouncer() a visually hidden live region for screen-reader messages
  *   ariaPressed(), progressAttrs(), announceChanges()  state a sighted user
  *                     reads off colour or a bar, said in ARIA
+ *   keepChoiceFocus() focus survives a view redrawing the button that has it
  * Everything takes its document/root as an argument so it runs under
  * `node --test` without a browser.
  */
@@ -166,4 +167,19 @@ export function announceChanges(say = announce) {
     last = text;
     if (changed) say(text);
   };
+}
+
+/**
+ * A view that rebuilds its choice buttons on every press would drop focus to
+ * <body>, and the keyboard user would start over from the top of the page.
+ * Run the redraw through this: the button that replaces the focused one (same
+ * data-choice) takes the focus back. Focus elsewhere is left alone.
+ */
+export function keepChoiceFocus(root, redraw, doc = root.ownerDocument) {
+  const active = doc.activeElement;
+  const choice = active && root.contains(active) ? active.getAttribute('data-choice') : null;
+  redraw();
+  if (choice === null) return;
+  [...root.querySelectorAll('[data-choice]')]
+    .find((button) => button.getAttribute('data-choice') === choice)?.focus();
 }
