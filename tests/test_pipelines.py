@@ -20,6 +20,7 @@ import pytest
 
 import server.storage as st
 from server import main as main_module
+from server.audio import transcriber as transcriber_module
 from server.audio.vad import AudioVAD
 from server.pipelines import PipelineRegistry
 from server.storage import db
@@ -88,8 +89,11 @@ def test_interleaved_streams_reach_the_right_batches_and_transcript_rows(isolate
     # its own device's rows — and only there. The miner itself is stubbed: it
     # keeps zero rows with LLM_URL unset, and its content logic is not this
     # test's subject — the attribution plumbing is.
-    result_a = a.transcriber.transcribe_batch(*batch_a)
-    result_b = b.transcriber.transcribe_batch(*batch_b)
+    # The scrambler's word pools (the whole Brown corpus) are not either; the
+    # module binding transcribe_batch calls is swapped for a pass-through.
+    with patch.object(transcriber_module, "scramble_text", lambda text, rate: text):
+        result_a = a.transcriber.transcribe_batch(*batch_a)
+        result_b = b.transcriber.transcribe_batch(*batch_b)
     assert result_a and result_b
     with patch.object(main_module, "mine_sentences",
                       AsyncMock(side_effect=[["a line from the living room"], ["a line from the studio"]])):

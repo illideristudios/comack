@@ -51,6 +51,8 @@ local-inference = [
 ]
 dev = [
     "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
+    "pytest-timeout>=2.3.0",
     "ruff>=0.16",
 ]
 
@@ -59,6 +61,24 @@ include = ["server*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The repo root on sys.path makes `simulator/` (a script directory, not part of
+# the installed package) importable under bare `pytest` as well as `python -m pytest`.
+pythonpath = ["."]
+# No `timeout` key and no `--cov` here: those plugins may be missing from a
+# contributor's venv. CI passes --timeout and --cov on its command line.
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: runs the real pure-Python Spectra 6 dither or other multi-second work (deselect with -m 'not slow')",
+    "acceptance: end-to-end multi-device suites through the real app and pipelines",
+    "node: needs Node.js on PATH",
+]
+
+[tool.coverage.run]
+source = ["server", "simulator"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
 
 [tool.ruff]
 target-version = "py311"

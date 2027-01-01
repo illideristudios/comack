@@ -3,10 +3,16 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from server.audio.vad import AudioVAD, SpeechSegment
+from server.audio import transcriber as transcriber_module
 from server.audio.transcriber import Transcriber, TriggerListener, find_trigger
 from server.config import settings
 
 CHUNK = b"\x00" * 3200  # 100ms of 16kHz 16-bit audio
+
+
+def swap_digits(text, rate):
+    """Digits-only stand-in for scramble_text: every digit becomes another digit."""
+    return "".join(str((int(c) + 1) % 10) if c.isdigit() else c for c in text)
 
 
 class TestSecretTrigger(unittest.TestCase):
@@ -54,7 +60,10 @@ class TestSecretTrigger(unittest.TestCase):
         self.assertEqual((len(pcm), start), (6400, 5.0))
         self.assertIsNone(t.take())
         t._transcribe = lambda pcm: "Call me at 555-1234."
-        text, start, dur = t.transcribe_batch(pcm, start)
+        # The batch must pass through the scrambler binding; a cheap digit swap
+        # stands in for the real one (Brown corpus pools, seconds to build).
+        with patch.object(transcriber_module, "scramble_text", swap_digits):
+            text, start, dur = t.transcribe_batch(pcm, start)
         self.assertNotIn("555-1234", text)
         self.assertAlmostEqual(dur, 0.2)
 
