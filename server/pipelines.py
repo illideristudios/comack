@@ -3,11 +3,12 @@ Per-device audio pipelines (spec: per-device audio).
 
 One lane per device: its own AudioVAD (adaptive noise floor and silence clock),
 its own TriggerListener window, its own transcript batch, and its own sneaky
-dispatcher slot. The faster-whisper model is deliberately NOT one of these —
-it stays a module-level singleton in server/audio/transcriber.py. Sharing the
-model is right; the shared *buffer* was the single-device bug: a second
-device's chunks interleaved into one VAD and one batch, merging two rooms'
-speech into single segments and corrupting the noise threshold.
+dispatcher slot. The speech-to-text is deliberately NOT one of these — lanes
+share one (the faster-whisper model stays a module-level singleton in
+server/audio/transcriber.py). Sharing the model is right; the shared *buffer*
+was the single-device bug: a second device's chunks interleaved into one VAD
+and one batch, merging two rooms' speech into single segments and corrupting
+the noise threshold.
 
 Pipelines are created on a device's first use and then idled — no teardown
 machinery in v1. An idle pipeline costs one dormant object, and a device that
@@ -17,7 +18,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 from server.audio.transcriber import Transcriber, TriggerListener
 from server.audio.vad import AudioVAD
+from server.config import settings
 from server.dispatcher.sneaky_dispatcher import SneakyDispatcher
+from server.generation.ports import SpeechToText
 from server.storage import db
 
 
@@ -31,20 +34,21 @@ class DevicePipeline:
 
     def __init__(self, device_id: str,
                  on_dispatch: Optional[Callable[[Dict[str, Any]], None]],
-                 on_trigger: Callable[[str], None]):
+                 on_trigger: Callable[[str], None],
+                 stt: Optional[SpeechToText] = None):
         self.device_id = device_id
         self.connected = False  # a live /ws/audio stream is feeding this lane
-        self.transcriber = Transcriber()  # own batch; the whisper model stays shared
+        # Own batch; the speech-to-text (None = the configured default) stays shared.
+        self.transcriber = Transcriber(stt=stt)
 
-        # Values mirror the single-device wiring this replaces (former main.lifespan).
         self.vad = AudioVAD(
             sample_rate=16000,
-            energy_threshold=650.0,
-            speech_pad_seconds=0.8,
+            energy_threshold=getattr(settings, "VAD_ENERGY_THRESHOLD", 650.0),
+            speech_pad_seconds=getattr(settings, "VAD_SPEECH_PAD_SECONDS", 0.8),
             on_speech_segment=self.transcriber.add_segment,
             device_id=device_id,
         )
-        self.trigger_listener = TriggerListener(self.transcriber._transcribe, on_trigger)
+        self.trigger_listener = TriggerListener(self.transcriber.transcribe, on_trigger)
         self.dispatcher = SneakyDispatcher(vad=self.vad, device_id=device_id, on_dispatch=on_dispatch)
 
         # Restart recovery: a comic held in stealth when the server last stopped
@@ -63,8 +67,10 @@ class PipelineRegistry:
     the app — tests build pipelines against them directly.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, stt: Optional[SpeechToText] = None) -> None:
         self._pipes: Dict[str, DevicePipeline] = {}
+        # Given to every lane created from now on; None = the configured default.
+        self.stt = stt
         # main.py sets these: sneaky releases broadcast to the event feed; a
         # heard phrase refreshes the hearing device's display.
         self.on_dispatch: Optional[Callable[[Dict[str, Any]], None]] = None
@@ -80,6 +86,7 @@ class PipelineRegistry:
                 device_id,
                 on_dispatch=self.on_dispatch,
                 on_trigger=self._trigger_for(device_id),
+                stt=self.stt,
             )
         return pipe
 
