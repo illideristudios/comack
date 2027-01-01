@@ -36,6 +36,8 @@ from server.story import narrative_engine
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+pytestmark = pytest.mark.acceptance
+
 
 @pytest.fixture(autouse=True)
 def isolated_db(monkeypatch):
@@ -60,6 +62,17 @@ def scratch_comics_dir(monkeypatch):
     monkeypatch.setattr(compositor, "COMICS_DIR", comics_dir)
     monkeypatch.setattr(main_module, "COMICS_DIR", comics_dir)
     yield
+
+
+@pytest.fixture(autouse=True)
+def stub_spectra6_dither(monkeypatch):
+    """The Spectra 6 colour bin is a per-pixel pure-Python dither (seconds per
+    page) and no part of the device-scoping semantics pinned here; its own
+    contract lives in tests/test_compositor.py. Same size, no dithering."""
+    import server.render.comic_compositor as compositor
+
+    color_bin = bytes(800 * 480 // 2)
+    monkeypatch.setattr(compositor, "dither_spectra6", lambda page: (page, color_bin))
 
 
 @pytest.fixture(autouse=True)

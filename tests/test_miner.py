@@ -71,7 +71,9 @@ class TestMiner(unittest.TestCase):
 
     def test_long_transcripts_are_mined_in_batches(self):
         llm = AsyncMock(side_effect=echo)
-        with patch.object(llm_client, "complete_json", llm):
+        # Batching is the subject; the real scrambler (Brown corpus pools) is not.
+        with patch.object(llm_client, "complete_json", llm), \
+             patch.object(thematic_miner, "scramble_text", lambda t, rate: t):
             rows = asyncio.run(thematic_miner.mine_sentences(" ".join(["Hi."] * 30)))
         self.assertEqual(llm.await_count, 9)   # 3 batches x (mine + mine + smooth)
         self.assertEqual(len(rows), 30)
